@@ -163,7 +163,8 @@ requested_target=$(require_value "$owner_record" requested_target)
 owner_targets=$(awk -F '\t' -v requested="$requested_target" '
     $0=="target\tdevice\tabi\tobligation\tacceptance" {header++; next}
     header {
-        if(NF!=5 || $1=="" || $2=="" || $3=="" || $4=="" || $5=="" || seen[$1]++) bad=1
+        if(NF!=5 || $1=="" || $2=="" || $3=="" || $4!~/^(required|blocked|incompatible)$/ ||
+           $5!="not_run" || seen[$1]++) bad=1
         count++
     }
     END {if(header!=1 || bad || !(requested in seen)) exit 1; print count}
@@ -222,12 +223,13 @@ awk -F '\t' -v source="$owner_source" -v material="$owner_record_sha256" \
     }
     $9=="SUPERSEDED" && ($15=="-" || $15==$1 || $16=="-" || $17=="-") {bad="unsupported supersession"; exit}
     $9!="SUPERSEDED" && ($15!="-" || $16!="-" || $17!="-") {bad="supersession evidence on active cell"; exit}
-    {scope[$1]=$4; kind[$1]=$8; state[$1]=$9; successor[$1]=$15}
+    {target[$1]=$2; scope[$1]=$4; kind[$1]=$8; successor[$1]=$15}
     END {
         if(bad!="") {print "cockswain: " bad > "/dev/stderr"; exit 1}
         for(id in successor) if(successor[id]!="-") {
             next_id=successor[id]
-            if(!(next_id in scope) || scope[id]!=scope[next_id] || kind[id]!=kind[next_id]) {
+            if(!(next_id in scope) || target[id]!=target[next_id] ||
+               scope[id]!=scope[next_id] || kind[id]!=kind[next_id]) {
                 print "cockswain: supersession changes or omits the accepted scope" > "/dev/stderr"; exit 1
             }
             cursor=next_id
@@ -304,18 +306,37 @@ awk -F '\t' -v cells="$cells" '
     }
 ' "$cells" "$attempts" || exit 65
 
-# Every plan target must have exactly one projected cell, and no projection may
-# invent a target outside the owner plan.
+# The projection preserves the targets and obligations of the owner plan.
 awk -F '\t' -v cells="$cells" '
-    FILENAME==cells && FNR>1 {projected[$2]++; next}
+    FILENAME==cells && FNR>1 {state[$2]=$9; kind[$2]=$8; next}
     $0=="target\tdevice\tabi\tobligation\tacceptance" {rows=1; next}
-    rows && NF==5 {owner[$1]++}
+    rows {obligation[$1]=$4}
     END {
-        for(target in owner) if(owner[target]!=1 || projected[target]!=1) exit 1
-        for(target in projected) if(owner[target]!=1) exit 1
+        for(target in obligation) if(!(target in state)) exit 1
+        for(target in state) {
+            if(!(target in obligation)) exit 1
+            waived = state[target] ~ /^(UNSUPPORTED|CONDITIONAL)$/ ||
+                     kind[target] ~ /^(unsupported|conditional)$/
+            if(obligation[target]=="required" && waived) {
+                print "cockswain: required Cat Food target cannot be waived: " target > "/dev/stderr"
+                exit 2
+            }
+            if(obligation[target]=="blocked" &&
+               (waived || state[target]=="COMPLETE" || state[target]=="SUPERSEDED")) {
+                print "cockswain: blocked Cat Food target cannot be resolved by its projection: " target > "/dev/stderr"
+                exit 2
+            }
+            if(obligation[target]=="incompatible" &&
+               (state[target]!="UNSUPPORTED" || kind[target]!="unsupported")) {
+                print "cockswain: incompatible Cat Food target must remain unsupported: " target > "/dev/stderr"
+                exit 2
+            }
+        }
     }
 ' "$cells" "$owner_record" || {
-    echo 'cockswain: projected cells do not exactly cover the Cat Food owner plan' >&2
+    if [ "$?" -eq 1 ]; then
+        echo 'cockswain: projected cells do not exactly cover the Cat Food owner plan' >&2
+    fi
     exit 65
 }
 

@@ -172,13 +172,37 @@ new_case "$tmp/human" COMPLETE SATISFIED HUMAN HUMAN_REQUIRED
 "$root/bin/cockswain-owner-collect" "$tmp/human" "$tmp/human-snapshot" >/dev/null
 [ "$("$root/bin/cockswain-owner-state" "$tmp/human-snapshot" "$tmp/human-state" | awk -F '\t' '$1=="action" {print $2}')" = HUMAN ]
 
-new_case "$tmp/done" COMPLETE SATISFIED UNSUPPORTED NOT_APPLICABLE
+new_case "$tmp/all-required" COMPLETE SATISFIED COMPLETE SATISFIED
+work_item=$("$root/bin/cockswain-owner-collect" "$tmp/all-required" "$tmp/all-required-snapshot")
+COCKSWAIN_OWNER_STATE_DIRECTORY="$tmp/all-required-state" \
+    "$root/bin/cockswain-supervise" "$work_item" > "$tmp/all-required-decision.json"
+[ "$(jq -r .action "$tmp/all-required-decision.json")" = DONE ]
+
+new_case "$tmp/required-as-unsupported" COMPLETE SATISFIED UNSUPPORTED NOT_APPLICABLE
+reject_case required-as-unsupported 'required Cat Food target cannot be waived' "$tmp/required-as-unsupported"
+
+new_case "$tmp/required-as-conditional" COMPLETE SATISFIED CONDITIONAL NOT_APPLICABLE
+reject_case required-as-conditional 'required Cat Food target cannot be waived' "$tmp/required-as-conditional"
+
+sed 's/^c67\(.*\)required/c67\1incompatible/' \
+    "$root/tests/owner-records/catfood-plan.tsv" > "$tmp/incompatible-plan.tsv"
+new_case "$tmp/done" COMPLETE SATISFIED UNSUPPORTED NOT_APPLICABLE "$tmp/incompatible-plan.tsv"
 "$root/bin/cockswain-owner-collect" "$tmp/done" "$tmp/done-snapshot" >/dev/null
 [ "$("$root/bin/cockswain-owner-state" "$tmp/done-snapshot" "$tmp/done-state" | awk -F '\t' '$1=="action" {print $2}')" = DONE ]
 grep -Fq 'owner-declared-incompatible' "$tmp/done-snapshot/cells.tsv"
 
-# Same-scope supersession remains a visible historical row and requires
-# refreshable evidence bytes.
+# A blocked target remains actionable until its owner resolves compatibility.
+sed 's/^c67\(.*\)required/c67\1blocked/' \
+    "$root/tests/owner-records/catfood-plan.tsv" > "$tmp/blocked-plan.tsv"
+new_case "$tmp/blocked" COMPLETE SATISFIED ACTIONABLE READY "$tmp/blocked-plan.tsv"
+[ "$("$root/bin/cockswain-owner-state" "$tmp/blocked" "$tmp/blocked-state" | awk -F '\t' '$1=="action" {print $2}')" = CONTINUE ]
+new_case "$tmp/blocked-as-complete" COMPLETE SATISFIED COMPLETE SATISFIED "$tmp/blocked-plan.tsv"
+reject_case blocked-as-complete 'blocked Cat Food target cannot be resolved by its projection' "$tmp/blocked-as-complete"
+
+new_case "$tmp/incompatible-as-complete" COMPLETE SATISFIED COMPLETE SATISFIED "$tmp/incompatible-plan.tsv"
+reject_case incompatible-as-complete 'incompatible Cat Food target must remain unsupported' "$tmp/incompatible-as-complete"
+
+# Claimed equal scope and refreshable bytes cannot supersede a different device.
 new_case "$tmp/superseded" COMPLETE SATISFIED COMPLETE SATISFIED
 mkdir -p "$tmp/superseded/evidence"
 printf '%s\n' 'same-scope owner supersession evidence' > "$tmp/superseded/evidence/supersession.tsv"
@@ -197,11 +221,7 @@ awk -F '\t' -v OFS='\t' 'NR==3 {$6="build"} {print}' \
     "$tmp/superseded/attempts.tsv" > "$tmp/superseded/attempts.new"
 mv "$tmp/superseded/attempts.new" "$tmp/superseded/attempts.tsv"
 seal_collection "$tmp/superseded"
-"$root/bin/cockswain-owner-collect" "$tmp/superseded" "$tmp/superseded-snapshot" >/dev/null
-[ "$("$root/bin/cockswain-owner-state" "$tmp/superseded-snapshot" "$tmp/superseded-state" | awk -F '\t' '$1=="action" {print $2}')" = DONE ]
-
-new_case "$tmp/conditional" COMPLETE SATISFIED CONDITIONAL NOT_APPLICABLE
-"$root/bin/cockswain-owner-state" --validate "$tmp/conditional"
+reject_case superseded 'supersession changes or omits the accepted scope' "$tmp/superseded"
 
 # Both rows describe the same observed build, but the outstanding obligation
 # requires physical execution. Matching a PASS attempt must preserve its kind.
