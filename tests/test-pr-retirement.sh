@@ -20,7 +20,11 @@ make_snapshot() {
     mkdir -p "$work/$account/managed/$slug"
     printf '%b\n' \
       'schema\taici-pr-observation-v1' \
+      "repository\t$repository" "pr\t$pr" \
       "head_sha\t$H" > "$work/$account/managed/$slug/pr.tsv"
+    if [ "$result" = READY ]; then
+        printf 'draft\tno\n' >> "$work/$account/managed/$slug/pr.tsv"
+    fi
     printf '%b\n' \
       'status\tcode\tobject_kind\tobject_ref\thead\taction\tdetail' \
       "$row" > "$work/$account/managed/$slug/result.tsv"
@@ -64,6 +68,53 @@ assert_field "$work/ready_first.out" reason_code READY
 assert_field "$work/ready_first.out" next_action merge
 assert_field "$work/ready_first.out" queue_count 2
 assert_field "$work/ready_first.out" queue_state NORMAL
+
+# A contradictory READY summary must not send a draft to the merge adapter.
+sed -i '/^draft/d' "$work/ready_first/managed/isomorphisms-ready-7/pr.tsv"
+reject_account ready_first
+printf 'draft\tyes\n' >> "$work/ready_first/managed/isomorphisms-ready-7/pr.tsv"
+reject_account ready_first
+
+make_account inconsistent
+make_snapshot inconsistent isomorphisms/example 8 BLOCKED \
+  "READY\tREADY\tpr\tisomorphisms/example#8\t$H\tmerge\tall-required-conditions-satisfied"
+printf 'draft\tyes\n' >> "$work/inconsistent/managed/isomorphisms-example-8/pr.tsv"
+complete_account inconsistent
+reject_account inconsistent
+
+make_account promote
+make_snapshot promote isomorphisms/example 8 BLOCKED \
+  "BLOCKED\tDRAFT\tpr\tisomorphisms/example#8\t$H\tmark-ready\tcondition=probe"
+snapshot=$work/promote/managed/isomorphisms-example-8
+B=2222222222222222222222222222222222222222
+printf '%s\t%s\n' base_ref example \
+  reported_base_sha "$B" live_base_sha "$B" draft yes mergeable yes \
+  promotion_state PASS promotion_action mark-ready promotion_condition probe >> "$snapshot/pr.tsv"
+complete_account promote
+
+# Neither a moved base nor a different observed head permits promotion.
+cp "$snapshot/pr.tsv" "$work/original.tsv"
+for field in live_base_sha head_sha; do
+    awk -F '\t' -v OFS='\t' -v key="$field" '$1==key {$2="3333333333333333333333333333333333333333"} {print}' \
+        "$work/original.tsv" > "$snapshot/pr.tsv"
+    "$consumer" "$work/promote" > "$work/moved.out"
+    assert_field "$work/moved.out" reason_code DRAFT_SNAPSHOT_MISMATCH
+    assert_field "$work/moved.out" next_action refresh-promotion-evidence
+done
+cp "$work/original.tsv" "$snapshot/pr.tsv"
+
+# A verified draft goes to review ahead of ordinary repair work.
+make_snapshot promote isomorphisms/example 1 BLOCKED \
+  "BLOCKED\tCI_FAILED\tcheck\tverify\t$H\trepair-check\trun=5"
+complete_account promote
+"$consumer" "$work/promote" > "$work/promote.out"
+assert_field "$work/promote.out" pr 8
+assert_field "$work/promote.out" next_action mark-ready
+assert_field "$work/promote.out" detail 'object=isomorphisms/example#8;condition=probe'
+
+# A mixed-head table cannot support any decision.
+printf 'BLOCKED\tCI_PENDING\tcheck\tverify\t%s\twait-check\trun=9\n' "$B" >> "$snapshot/result.tsv"
+reject_account promote
 
 make_account physical
 make_snapshot physical isomorphisms/physical 8 BLOCKED \

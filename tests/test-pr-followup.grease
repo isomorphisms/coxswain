@@ -1,0 +1,54 @@
+#!/usr/bin/env grease
+# Actual ai-ci and Coxswain executables. The GitHub boundary is local.
+var root = "$_this_dir/.."
+var tmp = $(mktemp -d)
+trap --add EXIT { rm -rf -- "$tmp" }
+var base = '2222222222222222222222222222222222222222'
+write -- "$base" > "$tmp/base"
+touch "$tmp/writes"
+cp "$root/tests/fixtures/followup-gh.grease" "$tmp/gh"
+chmod +x "$tmp/gh"
+var source = "$tmp/source"
+git init -q -b feature "$source"
+mkdir -p "$source/.github/workflows"
+write -- 'on:
+  pull_request:
+jobs:
+  check:
+    steps:
+      - uses: actions/checkout@pinned
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}' > "$source/.github/workflows/check.yml"
+git -C "$source" add .
+git -C "$source" -c user.name=test -c user.email=case@example.invalid commit -qm example
+var head = $(git -C "$source" rev-parse HEAD)
+var policy = "$tmp/policy"
+mkdir "$policy"
+printf '%s\t%s\n' schema aici-merge-collection-policy-v2 repository team/example auto_reconcile no \
+  promotion_state PASS promotion_condition check-passed promotion_action mark-ready \
+  promotion_evidence_class host > "$policy/settings.tsv"
+printf '%s\t%s\n' schema aici-merge-authorization-observation-v1 state valid head_sha "$head" \
+  authority_kind task-context scope_state same receipt_ref example action refresh-authorization > "$policy/authorization.tsv"
+printf 'name\tworkflow\trequired\tbase_independent\tbinding\ttrigger_coverage\taction\nverify\t.github/workflows/check.yml\tyes\tyes\thead\tyes\trerun\n' > "$policy/checks.tsv"
+touch "$policy/dependencies.tsv" "$policy/followers.tsv" "$policy/evidence.tsv"
+
+var path = $(printenv PATH)
+proc run-case {
+  env PATH="$tmp:$path" FOLLOWUP_FIXTURE="$tmp" AICI_GITHUB_GET="$tmp/gh" \
+    AICI_REPOSITORY_ROOT="$source" grease "$root/bin/pr-followup.grease" team/example 17 --policy "$policy" @ARGV
+}
+run-case | awk -F '\t' 'NR==2 && $3=="mark-ready" && $17=="true" {ok=1} END {exit !ok}'
+try { run-case --mark-ready "$head" "$head" > /dev/null 2> "$tmp/refusal" }
+assert [_error.code !== 0]
+grep -q 'head or base changed' "$tmp/refusal"
+touch "$tmp/hold"
+try { run-case --mark-ready "$head" "$base" > /dev/null 2> "$tmp/refusal" }
+assert [_error.code !== 0]
+grep -q HOLD_CLAIM "$tmp/refusal"
+rm "$tmp/hold"
+test ! -s "$tmp/writes"
+run-case --mark-ready "$head" "$base" | awk -F '\t' 'NR==2 && $2=="REVIEW_REQUESTED" && $16=="false" {ok=1} END {exit !ok}'
+run-case | awk -F '\t' 'NR==2 && $2=="READY" && $3=="merge" {ok=1} END {exit !ok}'
+var written = $(cat "$tmp/writes")
+assert [written === head]
+write -- 'PASS: draft to review to independent fork merge candidate, one simulated review write'

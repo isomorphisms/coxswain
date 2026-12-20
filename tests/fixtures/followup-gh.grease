@@ -1,0 +1,32 @@
+#!/usr/bin/env grease
+# Only the synthetic upstream, revision and operation are accepted.
+var dir = $(printenv FOLLOWUP_FIXTURE)
+var head = $(git -C "$dir/source" rev-parse HEAD)
+var base = $(cat "$dir/base")
+var path = ARGV[-1]
+if (ARGV[0] === 'pr') {
+  assert [ARGV === ['pr','ready','17','--repo','github.com/team/example']]
+  write -- "$head" >> "$dir/writes"
+  exit 0
+}
+if (path.startsWith('query=')) {
+  jq -n --arg h "$head" --arg b "$base" '
+    {data:{node:{id:"node",headRefOid:$h,baseRefOid:$b,baseRefName:"example",
+     repository:{viewerPermission:"WRITE"},reviewDecision:null,
+     reviewThreads:{pageInfo:{hasNextPage:false},nodes:[]}}}}'
+  exit 0
+}
+var body = 'CI pending'
+if test -f "$dir/hold" { setvar body = 'Remain a draft for visual review' }
+jq -n --arg h "$head" --arg b "$base" --arg body "$body" --arg path "$path" --rawfile writes "$dir/writes" '
+  if $path|endswith("/pulls/17") then
+    {number:17,node_id:"node",title:"Ordinary change",body:$body,
+     draft:($writes==""),state:"open",mergeable:true,mergeable_state:"clean",comments:0,review_comments:0,
+     head:{sha:$h,ref:"feature",repo:{full_name:"author/fork"}},
+     base:{sha:$b,ref:"example",repo:{full_name:"team/example",default_branch:"example"}}}
+  elif $path|endswith("/branches/example") then {name:"example",commit:{sha:$b}}
+  elif $path|endswith("/check-runs?per_page=100") then
+    {total_count:1,check_runs:[{id:123,name:"verify",head_sha:$h,status:"completed",conclusion:"success"}]}
+  elif $path|endswith("/status?per_page=100") then {sha:$h,total_count:0,statuses:[]}
+  elif $path|test("/(comments|reviews)[?]") then []
+  else error("unexpected request: \($path)") end'

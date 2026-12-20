@@ -1,0 +1,40 @@
+#!/usr/bin/env grease
+# Read only. Scope the comparison to a single branch and its immediate parent.
+if (len(ARGV) < 1 or len(ARGV) > 2) {
+  write -- 'usage: grease bin/fork-review.grease OWNER/FORK [BRANCH]' >&2
+  exit 64
+}
+var fork = ARGV[0]
+var owner = $(jq -ner --arg f "$fork" '$f | select(test("^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$")) | split("/")[0]')
+var work = $(mktemp -d)
+trap --add EXIT { rm -rf -- "$work" }
+
+proc fetch (path) {
+  gh api --hostname github.com --method GET "$path"
+}
+
+fetch "repos/$fork" > "$work/fork"
+var upstream = $(jq -er --arg f "$fork" '
+  if .fork and .full_name == $f and (.parent.full_name | test("^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$"))
+  then .parent.full_name else error("expected a fork with a visible parent") end' "$work/fork")
+var target = $(jq -er '.parent.default_branch | select(type == "string" and length > 0) | @uri' "$work/fork")
+var branch = $(jq -er '.default_branch' "$work/fork")
+if (len(ARGV) === 2) { setvar branch = ARGV[1] }
+git check-ref-format "refs/heads/$branch"
+var ref = $(jq -nr --arg name "$branch" '$name | @uri')
+
+fetch "repos/$fork/branches/$ref" > "$work/source"
+fetch "repos/$upstream/branches/$target" > "$work/target"
+var head = $(jq -er --arg name "$branch" 'select(.name == $name) | .commit.sha | select(test("^[a-f0-9]{40}$"))' "$work/source")
+var base = $(jq -er '.commit.sha | select(test("^[a-f0-9]{40}$"))' "$work/target")
+
+# Include other bases and closed PRs. Never reuse a comparison from a branch name.
+gh api --hostname github.com --method GET --paginate "repos/$upstream/pulls?state=all&head=$owner%3A$ref&per_page=100" > "$work/pulls"
+fetch "repos/$upstream/compare/$base...$head" > "$work/comparison"
+jq -L "$_this_dir/../lib" -enc --slurpfile fork "$work/fork" --slurpfile source "$work/source" \
+  --slurpfile target "$work/target" --slurpfile pages "$work/pulls" --slurpfile comparison "$work/comparison" '
+  include "fork-review";
+  if ($pages | length > 0 and all(.[]; type == "array")) then
+    {fork:$fork[0],source:$source[0],target:$target[0],pulls:($pages|add),comparison:$comparison[0]} | review_fork
+  else error("missing pull request page") end' > "$work/output"
+jq -rs -f "$_this_dir/../lib/followup-table.jq" "$work/output"

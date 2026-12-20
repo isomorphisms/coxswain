@@ -587,6 +587,10 @@ while :; do
     if [ "$selected_action" != CONTINUE ] || [ "$selected_reason" != READY ] ||
        { [ "$selected_next_action" != merge ] && [ "$selected_next_action" != close ]; }; then
         emit_result "$selected_action" "$selected_reason"
+        # Pass the worker the actual condition and next step. A draft
+        # recommendation must never reach the merge/close adapter.
+        printf 'repository\t%s\npr\t%s\nhead\t%s\nnext_action\t%s\ndetail\t%s\n' \
+            "$selected_repository" "$selected_pr" "$selected_head" "$selected_next_action" "$selected_detail"
         exit 0
     fi
 

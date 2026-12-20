@@ -1,0 +1,129 @@
+#!/usr/bin/env grease
+# By default inspect one PR or every open draft and fork in a repository.
+# Only the explicit, revision-bound --mark-ready form can write.
+var count = len(ARGV)
+if (count !== 1 and count !== 2 and count !== 4 and count !== 7) {
+  write -- 'usage: grease bin/pr-followup.grease OWNER/REPO [PR [--policy POLICY_DIR [--mark-ready HEAD BASE_SHA]]]' >&2
+  exit 64
+}
+var repo = ARGV[0]
+var root = "$_this_dir/.."
+var work = $(mktemp -d)
+trap --add EXIT { rm -rf -- "$work" }
+jq -en --arg repo "$repo" '$repo | test("^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$")' > /dev/null
+if (count >= 4) { assert [ARGV[2] === '--policy'] }
+if (count === 7) { assert [ARGV[4] === '--mark-ready'] }
+
+proc fetch (path) {
+  gh api --hostname github.com --method GET "repos/$repo/$path"
+}
+
+proc pages (path) {
+  gh api --hostname github.com --method GET --paginate "repos/$repo/$path" |
+    jq -es 'if length > 0 and all(.[]; type == "array") then add else error("incomplete pages") end'
+}
+
+proc inspect (number) {
+  jq -en --arg n "$number" '$n | test("^[1-9][0-9]*$")' > /dev/null
+  fetch "pulls/$number" > "$work/pr"
+  var head = $(jq -er '.head.sha | select(test("^[0-9a-f]{40}$"))' "$work/pr")
+  var target = $(jq -er '.base.ref | @uri' "$work/pr")
+  fetch "branches/$target" > "$work/base"
+  fetch "commits/$head/check-runs?per_page=100" > "$work/checks"
+  fetch "commits/$head/status?per_page=100" > "$work/status"
+  pages "issues/$number/comments?per_page=100" > "$work/comments"
+  pages "pulls/$number/reviews?per_page=100" > "$work/reviews"
+  pages "pulls/$number/comments?per_page=100" > "$work/inline"
+  jq -L "$root/lib" -ecs --arg repo "$repo" --argjson n "$number" '
+    include "pr-followup";
+    if length != 7 then error("missing GitHub response") else
+      {pr:.[0],base:.[1],checks:.[2],status:.[3],comments:.[4],reviews:.[5],inline:.[6]}
+      | followup($repo; $n)
+    end' "$work/pr" "$work/base" "$work/checks" "$work/status" "$work/comments" "$work/reviews" "$work/inline"
+}
+
+# Use the ordinary classifier, including physical claims and followers. An
+# exit status of 1 is normal for a draft only with a real blocker table.
+proc qualify (number, policy) {
+  var head = $(jq -er '.head' "$work/advice")
+  var repository_root = $(printenv AICI_REPOSITORY_ROOT)
+  var aici = $(printenv AICI_ROOT)
+  var checkout = $(git -C "$repository_root" rev-parse HEAD)
+  assert [head === checkout]
+  git -C "$repository_root" diff --quiet HEAD --
+  var untracked = $(git -C "$repository_root" ls-files --others -- .github/workflows)
+  assert [untracked === '']
+  var snapshot = "$work/current"
+  try {
+    env AICI_STATE_ONLY=0 AICI_GITHUB_CACHE="$work/cache" "$aici/merge/collect-github.sh" \
+      "$repo" "$number" "$policy" "$snapshot" > "$work/result.tsv"
+  }
+  var status = _error.code
+  assert [status === 0 or status === 1]
+  "$root/bin/cockswain-merge-state" "$work/result.tsv" > "$work/state.tsv"
+  var node = $(jq -er '.node_id' "$work/pr")
+  gh api --hostname github.com graphql -f id="$node" -f query='
+    query($id: ID!) { node(id: $id) { ... on PullRequest {
+      id headRefOid baseRefOid baseRefName repository { viewerPermission }
+      reviewDecision reviewThreads(first:100) { pageInfo { hasNextPage } nodes { isResolved } }
+    } } }' > "$work/review"
+  jq -L "$root/lib" -ec --rawfile state "$work/state.tsv" --rawfile observation "$snapshot/pr.tsv" \
+    --argjson status "$status" --slurpfile review "$work/review" --arg node "$node" '
+      include "pr-followup";
+      with_policy($state; $observation; $status) | verify_reviews($review[0]; $node)
+    ' "$work/advice"
+}
+
+proc promote (number, expected_head, expected_base) {
+  jq -e --arg head "$expected_head" --arg base "$expected_base" '
+    if .head != $head or .live_base != $base or .base_sha != $base then
+      error("review refused because the head or base changed")
+    elif .draft != true or .reason_code != "DRAFT" or .next_action != "mark-ready" then
+      error("review refused: \(.reason_code) \(.detail)")
+    else true end
+  ' "$work/decision" > /dev/null
+  var node = $(jq -er '.node_id' "$work/pr")
+  # GitHub ready-for-review has no expected-head parameter. Narrow the race
+  # with a fresh read, then verify both revisions and draft state afterwards.
+  fetch "pulls/$number" | jq -e --slurpfile old "$work/pr" '
+    def scope: [.node_id,.head.sha,.base.sha,.base.ref,.updated_at,.body,.comments,.review_comments];
+    if .state=="open" and .draft==true and .mergeable==true and scope==($old[0]|scope)
+    then true else error("review refused because the PR changed during collection") end
+  ' > /dev/null
+  gh pr ready "$number" --repo "github.com/$repo" >&2
+  fetch "pulls/$number" | jq -ec --slurpfile decision "$work/decision" --arg node "$node" '
+    $decision[0] as $d |
+    if .node_id == $node and .head.sha == $d.head and .base.sha == $d.base_sha and
+      .base.ref == $d.base_ref and .draft == false and .state == "open"
+    then $d + {draft:false,reason_code:"REVIEW_REQUESTED",next_action:"recollect",
+               detail:"Ready for review confirmed. Refresh checks and merge policy."}
+    else error("promotion unconfirmed, inspect live state before retrying") end'
+}
+
+if (count === 1) {
+  pages 'pulls?state=open&per_page=100' > "$work/open"
+  var numbers = $(jq -r '
+    if any(.[]; (.draft|type)!="boolean" or (.number|type)!="number") or
+      length != (unique_by(.number)|length) then error("inconsistent PR inventory") end |
+    .[] | select(.draft or .head.repo.full_name != .base.repo.full_name) | .number' "$work/open")
+  touch "$work/rows"
+  if (numbers !== '') {
+    for number in (numbers.split(b'\n')) { inspect "$number" >> "$work/rows" }
+  }
+  jq -c --slurpfile open "$work/open" '
+    . as $pr | .pull_requests = [$open[0][] |
+      select(.head.repo.full_name == $pr.repository and .head.ref == $pr.base_ref and
+             .head.sha == $pr.live_base and .number != $pr.pr) | {url:.html_url}]
+  ' "$work/rows" > "$work/output"
+} elif (count === 2) {
+  inspect "$[ARGV[1]]" > "$work/output"
+} else {
+  inspect "$[ARGV[1]]" > "$work/advice"
+  qualify "$[ARGV[1]]" "$[ARGV[3]]" > "$work/decision"
+  if (count === 7) {
+    promote "$[ARGV[1]]" "$[ARGV[5]]" "$[ARGV[6]]" > "$work/output"
+  } else {
+    cp "$work/decision" "$work/output"
+  }
+}
+jq -rs -f "$root/lib/followup-table.jq" "$work/output"

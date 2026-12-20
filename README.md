@@ -75,6 +75,12 @@ the work is not `DONE` until refreshed objective state says the PR actually
 merged. If a physical blocker and a mechanical blocker coexist, Cockswain does
 the mechanical work first instead of summoning the human prematurely.
 
+[Draft and fork follow-up](docs/drafts-and-forks.md) checks a repository's open
+drafts and upstream contributions, including work outside the account registry.
+The worker can check a fork branch that has no PR or promote one qualified draft
+under explicit review authority. The normal retirement loop surfaces the named
+condition or repair instead of treating the draft flag as a reason to wait.
+
 `bin/cockswain-pr-retirement ACCOUNT_OUTPUT_DIRECTORY` consumes an account sweep
 from ai-ci and chooses one next retirement action across the collected open-PR set.
 READY merges and other mechanical work outrank physical/human boundaries and

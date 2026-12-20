@@ -50,6 +50,15 @@ Evidence rules:
   paused experiment, external wait, or unresolved judgment item. PR age is not a
   reason to close it. When ai-ci says an exact head is `READY` and authority is
   valid, prefer the merge action over creating another planning step.
+- When a draft is still open, identify the actual condition holding it and
+  the next step that can satisfy it. Compare old assertions with current
+  evidence for that particular condition. If no condition survives, pursue
+  ready-for-review under the applicable authority. Missing reasons call for
+  investigation. Preserve active holds, objections and physical requirements.
+- For forks compare the exact source with the upstream default branch. Check
+  for a PR to a different target before proposing one. Advance existing
+  dependencies in order and recheck the destination after each change.
+  Review permission, upstream write access and merge authority are separate.
 
 Return JSON only, with exactly these keys:
 
