@@ -1,0 +1,77 @@
+repository	branch	commit	title	path
+Ashtray-Archer/sms-book-reader	recovery/modem-gateway	3c0ecb195fd5d12be10457686b17b00c4bd195c6	SMS modem gateway	
+Ashtray-Archer/sms-book-reader	recovery/nostromo-vocabulary	91235b6d4373380a1495112b43627589b8f51e60	Nostromo vocabulary and review	
+Ashtray-Archer/sms-book-reader	recovery/reader-100k	5b973133871b544eca1bc2c9b30d48ca175a2940	100,000-session reader experiment	
+Ashtray-Archer/sms-book-reader	recovery/reader-capacity	61497edad0cd6dacbd6c0d100c1f46bf60d10267	512-reader benchmark and logs	experiments/reader-capacity
+Ashtray-Archer/sms-book-reader	recovery/reader-transcripts	df3dbb1a03c613b3740d10bdb704566701c10b73	Scripted reading transcripts	
+Ashtray-Archer/utilities-android-phone-user	recovery/kroger-storefront-snapshot	85eff2a1254527b439c084b17354ff475514ef14	Green Grocer snapshot before later Kroger updates	
+Ashtray-Archer/utilities-android-phone-user	recovery/persistent-trip	f2b3c2d8e020b93c7a7b4d606717d1c770f5edfd	Persistent trips before hosted acceptance edits	
+Ashtray-Archer/utilities-android-phone-user	recovery/saved-trip-stock	3366019c948cda7a0943c5cb033d2ac8b72dd454	Show stock changes on reopening a saved trip	
+Ashtray-Archer/utilities-android-phone-user	review/2026-12-11-green-grocer	164c46eef31928ed5238ecb8184d7160abcf151a	Green Grocer shopping review	docs/reviews/2026-12-11-green-grocer.html
+bl4ckb4ll/blackball	prototype/a-town-at-work-20261204	27fe0112f50f5ee806d11a300ff18b42350b8d70	A Town at Work prototype	prototypes/a-town-at-work/README.md
+bl4ckb4ll/blackball	research/philosophy-tracker-20261220	c545f4cc4db3403034acc05a329ede1029c8e695	Philosophy evidence tracker	education/philosophy/Philosophy-Curriculum-Evidence-Tracker.html
+bl4ckb4ll/blackball	research/regional-studies-20261219	1ba2d324ca02f2c97995c629014461a2391b7ec2	Regional studies	education/regional-studies/README.md
+bl4ckb4ll/blackball	research/voss-negotiation-20261205	49d6e6cc969b2ea80283cca3e81f686757d5c6e8	Retail negotiation and customer outcomes	education/chris-voss-expert-performance-and-customer-outcomes.md
+bl4ckb4ll/econometrician	weld-frame-ordinal-audit-20261113	bbfb25c6a9fa2eaf36a28326f3578c5386fbe7e7	Welded-frame analysis and corrected scope	
+bl4ckb4ll/syllabus	research/history-us-20261220	8945ea1a3dd31b196691dd4412c190cbfa293948	US history curriculum inventory	planning/2026-12-20-history/README.md
+dilapidated-shed/fieldmouse	recovery/strict-page	6dd506d5a93342c899fa8b875234639c066fbebd	Handle strict directives on local pages	
+dilapidated-shed/grease	review/2026-12-11-composition	3b634ba059352bcf49437b46df3a128ff926b5e7	Grease native composition review	docs/reviews/2026-12-11-composition.html
+dilapidated-shed/oils	recovery/grease-background-wait	c3ab4fd07526985dc13271bcf81e356141d7d502	Wait for background fixture completion	
+dilapidated-shed/oils	recovery/grease-command-editor	f893de4ca22372d782b3fd45d51657b8b5d0d280	Grease D command editor	
+dilapidated-shed/oils	review/grease-d-testing	9268c809a1e2157897aa2633e74dbcde7696b91e	Grease D test audit	ysh/d/qualification/2026-12-01-testing-audit.txt
+dilapidated-shed/tablature	recovery/import-cost	fa5389c097b4d05bfcc75b2d41b9115726878974	Import memory and picker reuse	
+dilapidated-shed/tablature	recovery/reader-startup-history	a91e0839b32b7d31a66d713df1634412a06b9320	Reader menus and startup history, seven commits	
+dilapidated-shed/tablature	recovery/semitone-capo-save	aa070d60bea92ee541948dc79578d79d0ead0bb1	Semitone and capo save experiment	
+dilapidated-shed/tablature	recovery/song-load-import	1b3c6bf54610b8bc41d78aec815802cc23fd33a0	Song loading and import	
+dilapidated-shed/tablature	review/2026-12-05-startup	279e808abe44c8fb608b5e620655080897ed6960	December 5 startup review	docs/reviews/2026-12-05-startup.md
+dilapidated-shed/tablature	review/2026-12-11-android-performance	d494f208d75fd2c85e49206876d10b54a75217f1	Tablature and Idriç performance review	docs/reviews/2026-12-11-android-performance.html
+dilapidated-shed/tablature	review/executable-readiness	4fc594e86febffd3cdc7b5fe5c6c303ca06b2675	First-result experiment	docs/executable-readiness-prototype.md
+dilapidated-shed/tablature	review/reader-benchmarks	6cd0d89ec294feb138a9fba044acbbdd2da3a383	Reader startup and import benchmarks	docs/evidence
+fuego-ironworks/gym	research/college-credit	5a056e3cbc1a8b9b6a720cf8f650c1f8e2659e52	College credit experiment and results	cases/blackball-bias/BB-PYTHIA-01/college-credit
+fuego-ironworks/gym	review/nurses-and-randomization	2157e36d54f21eb410c943781968be6890ac67d0	Nursing and randomization notes	cases/blackball-bias/BB-PYTHIA-01/sources/nurses-and-randomization.md
+fuego-ironworks/idric-automotive-ecu	review/2026-12-13-ecu	86c5e893133c26efce63172bfa0ad837ef870149	Automotive ECU target review	docs/reviews/2026-12-13-ecu.html
+fuego-ironworks/idris-shader-backend	recovery/bounded-loop-77	8e083f6126013c64b5025bca9c5ce3b8f5c47250	Bounded-loop checks	
+fuego-ironworks/idris-shader-backend	review/2026-12-08-shader-sweep	2f852722b18b467bdd5f50ab547790e95e7f879f	Shader checkpoint review	docs/reviews/2026-12-08-shader-sweep.md
+fuego-ironworks/idris-shader-backend	review/fragment-evidence-2026-12	b6dfe0d05aac7094a82dda8717f4bc1259916ba7	Fragment replay records	examples/autogenerated/fragment-review-2026-12-15
+isomorphismes/holomorphic	review/december-2026-gpu	8e5776b9dd8b303a548e272008dcacce9f45a5db	GPU experiments and shader readbacks	_/experiments/december-2026-gpu
+isomorphismes/indras-pearls	review/native-pixels-2026-12	95d621148718a89d194b9bdfefb8c7d1bd5fc8d6	Native rendering and pixel comparisons	notes/2026-12-native-review
+isomorphismes/wegert	review/2026-12-15-fdroid	a86613c486127b14f0ccbac1423da025f70f57f5	Wegert F-Droid release review	docs/reviews/2026-12-15-fdroid.html
+isomorphismes/wegert	review/fdroid-0.2.0-2026-12-15	42354fd380898bc1f055d8c40885d6a8a7d9f31e	F-Droid build records and artifact digests	docs/reviews/2026-12-15-fdroid
+isomorphisms/ai-ci	recovery/android-launch-checks	2f33871c8ce65b8bf89af975e90fe026d25e3d5c	Android launch checks and the original reconciliation	
+isomorphisms/ai-ci	recovery/fastchat-grease-source	cddbf3daabc830d2a35901b3fa363ed45cf6c00b	FastChat test dependency	
+isomorphisms/ai-ci	recovery/subpixel-receipts	73fadf1ed687ce6a4251d793028861ac86fd7088	Subpixel receipt check	
+isomorphisms/ai-ci	review/2026-12-20-build-plan	de81121a9edca7487f7e263909b6b6ee4db7fb70	Build plan	docs/audits/2026-12-20-build-plan.md
+isomorphisms/ai-ci	review/december-2026-acceptance	89fac549ed5745a164e39afdca9d9fcbf2c0963f	Six acceptance reviews and supporting evidence	docs/audits/2026-12
+isomorphisms/ai-ci	review/executable-readiness	478a17d71ca2bccd827873f1b233043906718c3e	Acceptance proposal	docs/executable-readiness-acceptance.md
+isomorphisms/ai-ci	review/readiness-evidence	a3aa35387b9a0d7dab3caaa4042c6d9415b791bb	Readiness experiments and recorded outcomes	docs/audits/executable-readiness/README.md
+isomorphisms/android-NDK	recovery/text-number-casts	6387e4ee90da2e84a53767279041ed94a5df6eff	Text-to-number tests	
+isomorphisms/android-NDK	review/executable-readiness	188ea40cc7fc308a4346e128499404d20429d04a	Runtime font comparison	dex/idric/tests/dex/readiness-font/README.md
+isomorphisms/catfood	recovery/installed-apk	d44d5ddcba5a3bb82a94f930e0daaf4d7664ecc3	Installed APK lookup and acquisition	
+isomorphisms/catfood	review/2026-12-12-workbench	87b5c522f78ea67bc6d66664ee1db64e285ffab7	Cat Food workbench and device reviews	docs/reviews
+isomorphisms/coxswain	review/2026-12-19-issue-drafts	54a2e2e2a4fda93dc159ec7fc057b74323b890ae	26 issue proposals	docs/reviews/2026-12-19-issue-drafts.md
+isomorphisms/coxswain	review/december-2026-supervision	5aa983087140b4e18afea00630d509571cdda2b8	December reviews of open pull requests	docs/reviews/2026-12
+isomorphisms/coxswain	review/game-findings-20261219	85f5464b780ddd51cfe58ab3c45135203c3667e8	Games review and six remaining issue proposals	docs/reviews/2026-12-19-games.md
+isomorphisms/exemplia-gratia	exemplia-gratia	fbe79667d1de37ee0b81d23a9853e8da334a568b	Exemplia gratia and Elbow	
+isomorphisms/fastchat	recovery/interrupted-drafts	4da5ed54458dac1af448ad581dcfa1b0fbc202aa	Recover text after an interruption	
+isomorphisms/fastchat	recovery/pauly-checkout	e0ed8dde68b9b7076f29832964733ea3cb2795a0	Pauly checkout in CI	
+isomorphisms/flexible-pipes	recovery/subpixel-shared-ike	a8d2a1940b143bc1fc4e2ea99499ee3ae38c5711	Subpixel workflow with updated source pins	
+isomorphisms/go-weiqi-2p-board-game	review/first-stones-0.1.0	b670649395561ba018d1361fc259b3fb52a6af42	First Stones development build receipt	docs/evidence/0.1.0/BUILD-RECEIPT.tsv
+isomorphisms/ib	recovery/fieldmouse-local-page	2e89d688aa0011eb62eeee86de5686d3514c7e28	Original IB and Fieldmouse host experiment	
+isomorphisms/ib	recovery/local-html-charts	aa34f616d4b69f6879d2aa17ecbe6dbe45704393	Preserve the layout of local HTML charts in IB	
+isomorphisms/ib	recovery/long-view-callback	7eb54251b35e3846fbf0cb339be3de5d880be082	Long View callback	
+isomorphisms/ib	recovery/part64-reflow	6c0f4cf142336b5fb360674945aeeedf78bbf726	Part 64 text reflow	
+isomorphisms/ib	recovery/tablature-chart-picker	17795f6ee1dc01ba60ce2b485a3dc69d417539e1	Return a chart to Tablature	
+isomorphisms/ib	review/2026-12-11-reader	dca58595ff7c6e5cb097f9603e8dd13b4c384989	IB and Shizuku review	docs/reviews/2026-12-11-reader.html
+isomorphisms/Idric	recovery/closed-pattern-grouping	f4c5e815a2fa8c7b401235369a5ab98bff66503d	Compiler pattern grouping	
+isomorphisms/Idric	review/executable-readiness	cad07c45a42dc3ab3fad4f8d42ac642f948d61f3	Executable readiness and rejection tests	examples/autogenerated/executable-readiness/README.md
+isomorphisms/kitchen	recovery/subpixel-shared-ike	ad55f2870e3edf052e4e5319762a40996180c428	Shared Ike preparation	
+isomorphisms/masonary-stove	review/firebox-outdoor-heat	ed6e7cfaab7a4e24f8f9da1cf284e9625549af68	Firebox and outdoor heat research	
+isomorphisms/programmers-keyboard	recovery/keyboard-command-fields	937e28aa57537e8e15b9097eb01680f286cca51d	Command fields in the keyboard	
+isomorphisms/programmers-keyboard	recovery/name-space-key	e28922049edef7a409d8922e87093eb12b26cdfe	Space inside a name	
+isomorphisms/programmers-keyboard	review/2026-12-14-copper	825933a960a25f7ac286b3737c7862332d03300e	Keyboard copper and key assignments	docs/reviews/2026-12-14-copper.html
+the-twin-pines/declutter-semireflective-screen-camera-schematic	recovery/schematic-exact-recovery-proposal	d2b4e5171f2cd28f5c89f15b9170ffbc592ac254	Exact recovery proposal	
+the-twin-pines/declutter-semireflective-screen-camera-schematic	work/checked-allocation-probe	d6f76bab4278be5ca626bf433b18dde9b1717b1f	Checked allocation probe	
+walnut-burgundy/computer-science	review/2026-12-15-compiler-choices	4bf6dc219d97fb9300b75568351a620284cf98f9	Compiler choices and costs	notes/2026-12-15-compiler-choices.html
+walnut-burgundy/fulton	review/walnut-burgundy-2026-12-15	9a8a4ea9900b5d323b0e26c1b98ce7493ca63195	December 15 mathematical review	notes/walnut-burgundy-readings-2026-12-15.html
+walnut-burgundy/fulton	review/walnut-burgundy-2026-12-20	75a6d76f4b0854833bf31e1c570cb3a23e0f2f03	December 20 mathematical readings	notes/walnut-burgundy-ten-readings.html
+walnut-burgundy/reify	multi-sed-compiler-cases	c57743d86467bb4464838078e2ac3423053b2352	ARM substitution examples and compiler reviews	
