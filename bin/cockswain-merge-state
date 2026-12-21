@@ -14,6 +14,9 @@ state=$1
 
 awk -F '\t' '
 BEGIN { OFS="\t" }
+function named(condition) {
+    return tolower(condition) !~ /^(-|none|unknown|tbd|n\/a|[[:space:]]*)$/
+}
 NR==1 {
     expected="status\tcode\tobject_kind\tobject_ref\thead\taction\tdetail"
     if ($0!=expected) {
@@ -22,32 +25,46 @@ NR==1 {
     }
     next
 }
-NF!=7 || ($1!="READY" && $1!="BLOCKED") {
+NF!=7 || ($1!="READY" && $1!="BLOCKED") || (($1=="READY")!=($2=="READY")) ||
+    (rows && ("h" $5)!=("h" head)) {
+    bad=1
     print "cockswain: malformed merge-state row " NR > "/dev/stderr"
     exit 65
 }
 {
     rows++
+    head=$5
     if ($2=="READY") {
         ready++
         ready_row=$0
         next
     }
     blocked++
-    if ($2=="DRAFT") {
-        if ($6=="mark-ready") {
-            mechanical++
-            if (mechanical_row=="") mechanical_row=$0
-        } else if ($6=="wait" || $6=="hold-draft") {
-            waiting++
-            if (wait_row=="") wait_row=$0
+    if ($2!="DRAFT" && $6=="mark-ready") $6="verify-promotion-condition"
+    if ($2=="DRAFT" || ($2=="AMBIGUOUS" && $3=="promotion" && $7=="draft-without-condition")) {
+        # A promotion is possible only after checking *all* rows. In
+        # particular FAIL/HOLD can carry a default mark-ready action.
+        if ($2=="DRAFT" && $3=="pr" && $4 ~ /^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+#[1-9][0-9]*$/ &&
+            $6=="mark-ready" && length($5)==40 && $5 ~ /^[a-f0-9]+$/ &&
+            $7 ~ /^condition=[^[:space:]]/ && named(substr($7,11))) {
+            promotable++
+            promotion_row=$0
+        } else if ($3=="promotion" && named($4) &&
+                   $7=="state=HOLD" && ($6=="wait" || $6=="hold-draft")) {
+            if (!hold_row) hold_row=$0
+        } else if ($3=="promotion" && named($4) &&
+                   $7=="state=HOLD" && $6=="ask-owner") {
+            if (!decision_row) decision_row=$0
         } else {
-            human++
-            if (human_row=="") human_row=$0
+            if ($7=="state=FAIL") $6="repair-promotion-condition"
+            else $6="reconcile-draft-reason"
+            if (!investigate_row) investigate_row=$0
         }
-    } else if ($2=="PHYSICAL_EXECUTION_REQUIRED" || $2=="HUMAN_AUTHORIZATION_REQUIRED") {
+    } else if ($2=="PHYSICAL_EXECUTION_REQUIRED") {
         human++
         if (human_row=="") human_row=$0
+    } else if ($2=="HUMAN_AUTHORIZATION_REQUIRED") {
+        if (!authority_row || $7!="state=missing") authority_row=$0
     } else if ($2=="CI_PENDING") {
         waiting++
         if (wait_row=="") wait_row=$0
@@ -57,20 +74,39 @@ NF!=7 || ($1!="READY" && $1!="BLOCKED") {
     }
 }
 END {
-    if (rows==0 || (ready && blocked) || ready>1) {
+    if (bad || rows==0 || (ready && blocked) || ready>1 || promotable>1) {
         print "cockswain: inconsistent merge-state result" > "/dev/stderr"
         exit 65
     }
 
-    if (mechanical) {
+    # A deliberate pause governs this draft, even when an old build
+    # failed. The full ai-ci table still records the failed check.
+    if (hold_row) {
+        split(hold_row,field,"\t")
+        chosen="WAIT"
+    } else if (mechanical) {
         split(mechanical_row,field,"\t")
         chosen="CONTINUE"
+    } else if (investigate_row) {
+        split(investigate_row,field,"\t")
+        chosen="CONTINUE"
+    } else if (decision_row) {
+        split(decision_row,field,"\t")
+        chosen="HUMAN"
     } else if (human) {
         split(human_row,field,"\t")
         chosen="HUMAN"
     } else if (waiting) {
         split(wait_row,field,"\t")
         chosen="WAIT"
+    } else if (promotable && (!authority_row || authority_row ~ /\tstate=missing$/)) {
+        # Missing merge permission need not prevent seeking review. A
+        # recommendation does not authorize either GitHub operation.
+        split(promotion_row,field,"\t")
+        chosen="CONTINUE"
+    } else if (authority_row) {
+        split(authority_row,field,"\t")
+        chosen="HUMAN"
     } else if (ready==1) {
         split(ready_row,field,"\t")
         chosen="CONTINUE"

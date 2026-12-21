@@ -21,7 +21,7 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
       - name: Check shell syntax
         run: |
-          for script in bin/cockswain-* bin/import-chatgpt-export tests/test-corpus-cases.sh tests/test-behavior-cases.sh tests/test-merge-state.sh tests/test-pr-retirement.sh tests/test-retirement-loop.sh tests/test-authority-receipt.sh tests/test-authority-decision.sh tests/test-authority-collector.sh; do
+          for script in bin/cockswain-* bin/import-chatgpt-export tests/test-corpus-cases.sh tests/test-behavior-cases.sh tests/test-merge-state.sh tests/test-pr-retirement.sh tests/test-retirement-loop.sh tests/test-draft-promotion.sh tests/test-authority-receipt.sh tests/test-authority-decision.sh tests/test-authority-collector.sh; do
             sh -n "$script"
           done
       - name: Verify verbatim corpus evaluation contract
@@ -41,6 +41,8 @@ jobs:
           ref: e8bbab7e64048d0d2af7788f3356670d65c3cd59
           path: .ci-ai-ci
           persist-credentials: false
+      - name: Replay review promotion, holds and interrupted writes offline
+        run: AICI_ROOT="$GITHUB_WORKSPACE/.ci-ai-ci" sh tests/test-draft-promotion.sh
       - name: Verify the collector and supervisor handoff
         run: |
           export COCKSWAIN_PR_RETIREMENT="$GITHUB_WORKSPACE/bin/cockswain-pr-retirement"

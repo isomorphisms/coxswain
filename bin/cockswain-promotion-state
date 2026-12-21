@@ -1,0 +1,85 @@
+#!/bin/sh
+# Inspect one managed PR in a validated account sweep. The account hashes
+# cover the two inventories, not the six observations or the classifier output.
+set -eu
+[ "$#" -eq 3 ] || exit 64
+account=$1 repository=$2 pr=$3
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+classifier=${AICI_ROOT:-"$here/../.ci-ai-ci"}/merge/state.sh
+[ -x "$classifier" ] || { echo 'cockswain: promotion requires AICI_ROOT/merge/state.sh' >&2; exit 69; }
+summary=$(awk -F '\t' -v r="$repository" -v p="$pr" '
+    NR>1 && $1==r && $2==p {print $3; found++}
+    END {exit (found!=1)}
+' "$account/managed/results.tsv") || exit 65
+slug=$(printf '%s-%s' "$repository" "$pr" | tr '/' '-')
+snapshot=$account/managed/$slug
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+
+status=0
+"$classifier" "$snapshot" > "$work/result" || status=$?
+case "$summary:$status" in READY:0|BLOCKED:1) ;; *) exit 65 ;; esac
+cmp -s "$work/result" "$snapshot/result.tsv" || exit 65
+"$here/cockswain-merge-state" "$work/result" > "$work/decision"
+(
+    cd "$snapshot"
+    for table in checks evidence dependencies followers; do
+        [ -s "$table.tsv" ] || exit 65
+    done
+    sha256sum pr.tsv checks.tsv evidence.tsv dependencies.tsv followers.tsv authorization.tsv result.tsv
+) > "$work/digests"
+
+# A missing *merge* grant can coexist with an explicit review grant.
+# ai-ci copies authorization.tsv verbatim. Its action is a remediation
+# instruction, so it cannot stand in for permission to change draft state.
+awk -F '\t' -v repo="$repository" -v n="$pr" '
+    BEGIN {OFS="\t"}
+    # Force textual equality even for revisions consisting entirely of digits.
+    FILENAME==ARGV[4] {
+        if (FNR>1 && $2=="yes" && (("h" $4)!=("h" p["head_sha"]) ||
+            ("h" $5)!=("h" p["head_sha"]) || ($7=="no" && ("b" $6)!=("b" p["live_base_sha"]))))
+            stale_check=1
+        next
+    }
+    NF!=2 || $1=="" || $2=="" || seen[FILENAME,$1]++ {bad=1}
+    FILENAME==ARGV[1] {p[$1]=$2}
+    FILENAME==ARGV[2] {a[$1]=$2}
+    FILENAME==ARGV[3] {d[$1]=$2}
+    END {
+        head=p["head_sha"]; base=p["live_base_sha"]; ref=p["base_ref"]
+        if (bad || p["schema"]!="aici-pr-observation-v1" || p["repository"]!=repo ||
+            p["pr"]!=n || length(head)!=40 || head !~ /^[a-f0-9]+$/ ||
+            ("h" d["head"])!=("h" head) || ref=="" || ref=="-" || length(base)!=40 ||
+            base !~ /^[a-f0-9]+$/ || ("b" p["reported_base_sha"])!=("b" base) ||
+            (p["draft"]!="yes" && p["draft"]!="no") ||
+            (d["reason_code"]=="AMBIGUOUS" && d["next_action"]=="repair-observation")) exit 65
+        print "head",head
+        print "base_ref",ref
+        print "base_sha",base
+        print "draft",p["draft"]
+        print "reason_code",d["reason_code"]
+        print "next_action",d["next_action"]
+        print "detail",d["detail"]
+        if (d["next_action"]!="mark-ready") exit
+        condition=p["promotion_condition"]
+        if (stale_check || d["action"]!="CONTINUE" || d["reason_code"]!="DRAFT" ||
+            d["object_ref"]!=repo "#" n || d["detail"]!="condition=" condition ||
+            p["draft"]!="yes" || p["mergeable"]!="yes" ||
+            p["promotion_state"]!="PASS" || p["promotion_action"]!="mark-ready") exit 65
+        print "promotion_condition",condition
+        if (a["schema"]=="aici-merge-authorization-observation-v1" &&
+            (a["state"]=="valid" || a["state"]=="missing") &&
+            ("h" a["head_sha"])==("h" head) && a["scope_state"]=="same" &&
+            a["promotion_state"]=="valid" && a["promotion_action"]=="mark-ready" &&
+            a["promotion_repository"]==repo && ("p" a["promotion_pr"])==("p" n) &&
+            ("h" a["promotion_head_sha"])==("h" head) &&
+            ("r" a["promotion_base_ref"])==("r" ref) && ("b" a["promotion_base_sha"])==("b" base) &&
+            ("c" a["promotion_condition"])==("c" condition) &&
+            a["promotion_receipt_ref"] ~ /^[A-Za-z0-9._:/@+-]+$/ &&
+            a["promotion_receipt_ref"]!="-" && a["promotion_receipt_ref"]!="unknown" &&
+            ("r" a["promotion_receipt_ref"])!=("r" a["receipt_ref"]))
+            print "promotion_receipt_ref",a["promotion_receipt_ref"]
+    }
+' "$snapshot/pr.tsv" "$snapshot/authorization.tsv" "$work/decision" "$snapshot/checks.tsv"
+digest=$(sha256sum "$work/digests")
+printf 'snapshot_sha256\t%s\n' "${digest%% *}"

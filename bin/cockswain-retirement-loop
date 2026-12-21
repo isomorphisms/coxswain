@@ -8,6 +8,7 @@ set -eu
 #
 #   COCKSWAIN_RETIREMENT_COLLECT_CMD OUTPUT_DIRECTORY
 #   COCKSWAIN_RETIREMENT_ACTION_CMD REQUEST.tsv
+#   COCKSWAIN_RETIREMENT_PROMOTION_CMD REQUEST.tsv  (optional review override)
 #
 # The collector must produce ai-ci's complete account collection.  The action
 # command must recheck the request's exact head and authority immediately before
@@ -36,7 +37,7 @@ action_limit=${COCKSWAIN_RETIREMENT_ACTION_LIMIT:-1000}
 # by default; public GitHub evidence should cite the receipt/digest deliberately.
 umask 077
 
-for command_name in awk date mkdir mv sha256sum; do
+for command_name in awk date flock mkdir mv sha256sum; do
     command -v "$command_name" >/dev/null 2>&1 || {
         printf 'cockswain: %s is required\n' "$command_name" >&2
         exit 69
@@ -51,12 +52,9 @@ done
     echo 'cockswain: set COCKSWAIN_RETIREMENT_COLLECT_CMD to an executable complete-account collector' >&2
     exit 69
 }
-if [ "$apply" = yes ]; then
-    [ -n "$action_command" ] && [ -x "$action_command" ] || {
-        echo 'cockswain: --apply requires COCKSWAIN_RETIREMENT_ACTION_CMD' >&2
-        exit 69
-    }
-fi
+# Resolve the executor only when dispatching. An absent executor must not
+# prevent observation and recovery of a previous in-flight write.
+promotion_command=${COCKSWAIN_RETIREMENT_PROMOTION_CMD-"$action_command"}
 
 is_count() {
     printf '%s\n' "$1" | awk '$0 ~ /^(0|[1-9][0-9]*)$/ { ok=1 } END { exit !ok }'
@@ -158,6 +156,10 @@ action_receipt_directory=$run_directory/actions
 queue_state_file=$run_directory/queue-state.tsv
 mkdir -p "$collection_directory" "$collection_receipt_directory" "$action_receipt_directory"
 
+# A second process must not race the journal or dispatch the same action.
+exec 9>"$run_directory/loop.lock"
+flock -n 9 || { echo 'cockswain: retirement run is already active' >&2; exit 75; }
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 
@@ -165,6 +167,9 @@ last_collection_receipt=-
 last_action_receipt=-
 collections_observed=0
 actions_attempted=0
+promotions_confirmed=0
+last_confirmation=-
+promotion_state=$work/promotion.tsv
 
 emit_result() {
     final_state=$1
@@ -174,10 +179,15 @@ emit_result() {
     printf 'reason_code\t%s\n' "$final_reason"
     printf 'collections_observed\t%s\n' "$collections_observed"
     printf 'actions_attempted\t%s\n' "$actions_attempted"
+    printf 'promotions_confirmed\t%s\nlast_confirmation\t%s\n' "$promotions_confirmed" "$last_confirmation"
     printf 'last_collection_receipt\t%s\n' "$last_collection_receipt"
     printf 'last_action_receipt\t%s\n' "$last_action_receipt"
     printf 'queue_state\t%s\n' "${selected_queue_state:--}"
     printf 'queue_count\t%s\n' "${selected_queue_count:--}"
+    if [ "$final_state" != BLOCKED ]; then
+        printf 'repository\t%s\npr\t%s\nhead\t%s\nnext_action\t%s\ndetail\t%s\n' \
+            "$selected_repository" "$selected_pr" "$selected_head" "$selected_next_action" "$selected_detail"
+    fi
 }
 
 write_collection_failure() {
@@ -222,6 +232,7 @@ load_selected_decision() {
     selected_detail=$(read_value "$decision_file" detail) || return 1
     selected_scope=$(read_value "$decision_file" collection_scope) || return 1
     selected_collection_digest=$(read_value "$decision_file" collection_digest) || return 1
+    selected_owner=$(read_value "$collection/collection.tsv" owner) || return 1
     selected_queue_count=$(read_value "$decision_file" queue_count) || return 1
     selected_queue_state=$(read_value "$decision_file" queue_state) || return 1
 
@@ -329,6 +340,15 @@ load_authority_observation() {
     authority_scope_state=$(read_value "$authorization_file" scope_state) || return 1
     authority_receipt_ref=$(read_value "$authorization_file" receipt_ref) || return 1
     authority_action=$(read_value "$authorization_file" action) || return 1
+    # A subsequent READY result needs an independent retirement grant,
+    # even if promotion metadata disappeared from the new observation.
+    case "$authority_receipt_ref" in -|unknown) return 1 ;; esac
+    [ "$authority_receipt_ref" != "$(read_value "$authorization_file" promotion_receipt_ref || echo -)" ] &&
+    awk -F '\t' -v grant="$authority_receipt_ref" '
+        $5=="mark-ready" && ("r" $8)==("r" grant) {bad=1}
+        END {exit bad}
+    ' "$index" &&
+    [ "$authority_kind" != explicit-mark-ready ] &&
     [ "$authority_state" = valid ] &&
     [ "$authority_head" = "$selected_head" ] &&
     [ "$authority_scope_state" = same ] &&
@@ -337,44 +357,90 @@ load_authority_observation() {
     is_token "$authority_action"
 }
 
+# The history index is built once per collection. Keep promotion and
+# retirement independent even when both concern the very same head.
 previous_failed_action() {
     failed_head=-
     failed_count=0
     failed_retryable=no
-    receipt_found=no
-    for receipt in "$action_receipt_directory"/*.tsv; do
-        [ -f "$receipt" ] || continue
-        validate_key_value_file "$receipt" || {
-            printf 'cockswain: malformed durable action receipt: %s\n' "$receipt" >&2
-            exit 65
-        }
-        receipt_repository=$(require_value "$receipt" repository)
-        receipt_pr=$(require_value "$receipt" pr)
-        receipt_status=$(require_value "$receipt" write_status)
-        [ "$receipt_repository" = "$selected_repository" ] &&
-        [ "$receipt_pr" = "$selected_pr" ] || continue
-        [ "$receipt_status" = FAILED ] || continue
-        receipt_head=$(require_value "$receipt" expected_head)
-        receipt_retryable=$(require_value "$receipt" retryable)
-        [ "$receipt_head" = - ] || is_head "$receipt_head" || {
-            printf 'cockswain: invalid expected head in durable action receipt: %s\n' "$receipt" >&2
-            exit 65
-        }
-        if [ "$receipt_found" = no ] || [ "$receipt_head" = "$failed_head" ]; then
-            if [ "$receipt_found" = no ]; then
-                failed_head=$receipt_head
-                failed_count=0
-            fi
-            failed_count=$((failed_count + 1))
-            failed_retryable=$receipt_retryable
-            receipt_found=yes
-        fi
-    done
+    [ -n "$retry_receipt" ] || return 0
+    failed_head=$(require_value "$retry_receipt" expected_head)
+    failed_retryable=$(require_value "$retry_receipt" retryable)
+    failed_count=$(awk -F '\t' -v r="$selected_repository" -v p="$selected_pr" -v a="$selected_next_action" -v h="$failed_head" '
+        $2==r && $3==p && $4=="FAILED" && $5==a && ("h" $7)==("h" h) {count++}
+        END {print count+0}
+    ' "$index")
+}
+
+inspect_promotion() {
+    "$script_directory/cockswain-promotion-state" "$collection" "$1" "$2" > "$promotion_state"
+}
+
+# Look at the attempted PR even when the selector now prefers a different
+# PR, or when the inventory claims that there is no work left.
+reconcile_promotion() {
+    prior=$last_action_receipt
+    prior_sequence=$(require_value "$prior" collection_sequence) || return 1
+    is_pr_number "$prior_sequence" || return 1
+    if [ "$(require_value "$prior" collection_owner)" != "$selected_owner" ] ||
+       [ "$prior_sequence" -ge "$collection_sequence" ] ||
+       ! inspect_promotion "$pending_repository" "$pending_pr"; then
+        emit_result BLOCKED RETIREMENT_PROMOTION_REQUIRES_RECONCILIATION
+        return 2
+    fi
+    observed=$(require_value "$promotion_state" head) || return 1
+    if [ "$(require_value "$prior" expected_head)" != "$observed" ] ||
+       [ "$(require_value "$prior" expected_base)" != "$(require_value "$promotion_state" base_sha)" ] ||
+       [ "$(require_value "$prior" base_ref)" != "$(require_value "$promotion_state" base_ref)" ]; then
+        emit_result BLOCKED RETIREMENT_ACTION_STALE
+        return 2
+    fi
+    if [ "$(require_value "$promotion_state" draft)" = no ]; then
+        # Keep the executor's actual response, even when it was lost. A new
+        # observation establishes state, not which actor changed the flag.
+        confirmed_snapshot=$(require_value "$promotion_state" snapshot_sha256) || return 1
+        post_reason=$(require_value "$promotion_state" reason_code) || return 1
+        post_next=$(require_value "$promotion_state" next_action) || return 1
+        {
+            cat "$prior" &&
+            printf 'confirmation_status\tCONFIRMED\nconfirmed_at\t%s\n' "$(timestamp)" &&
+            printf 'confirmation_collection\t%s\nconfirmation_snapshot_sha256\t%s\n' \
+                "$last_collection_receipt" "$confirmed_snapshot" &&
+            printf 'confirmed_draft\tno\npost_action_reason\t%s\npost_action_next\t%s\n' \
+                "$post_reason" "$post_next"
+        } > "$prior.$$.tmp" && mv "$prior.$$.tmp" "$prior" || return 1
+        last_confirmation=$prior
+        promotions_confirmed=$((promotions_confirmed + 1))
+        return 0
+    fi
+    if [ "$(require_value "$prior" error_class)" = STALE_REQUEST ]; then
+        emit_result BLOCKED RETIREMENT_ACTION_STALE
+        return 2
+    fi
+    if [ "$(require_value "$prior" write_status)" != FAILED ]; then
+        emit_result BLOCKED RETIREMENT_ACTION_UNCONFIRMED
+        return 2
+    fi
+    if [ "$(require_value "$promotion_state" next_action)" != mark-ready ] ||
+       [ "$(require_value "$prior" promotion_condition)" != "$(require_value "$promotion_state" promotion_condition)" ] ||
+       [ "$(require_value "$prior" authority_receipt_ref)" != "$(read_value "$promotion_state" promotion_receipt_ref || echo -)" ]; then
+        emit_result BLOCKED RETIREMENT_FAILED_ACTION_STATE_CHANGED
+        return 2
+    fi
+    retry_receipt=$prior
+    selected_repository=$pending_repository
+    selected_pr=$pending_pr
+    selected_head=$observed
+    selected_action=CONTINUE
+    selected_reason=DRAFT
+    selected_next_action=mark-ready
+    selected_detail=$(require_value "$promotion_state" detail)
 }
 
 # Durable failures are supervisor state even if the selector would now choose
 # another PR, classify the failed PR differently, or report an empty queue.
 prioritize_unresolved_failure() {
+    retry_receipt=
     index=$work/action-history.tsv
     : > "$index"
     for receipt in "$action_receipt_directory"/*.tsv; do
@@ -382,23 +448,51 @@ prioritize_unresolved_failure() {
         validate_key_value_file "$receipt" || return 1
         [ "$(require_value "$receipt" schema)" = cockswain-retirement-action-receipt-v1 ] || return 1
         attempt=$(require_value "$receipt" attempt_id)
-        is_count "$attempt" || return 1
-        printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-            "$attempt" "$(require_value "$receipt" repository)" \
-            "$(require_value "$receipt" pr)" "$(require_value "$receipt" write_status)" \
-            "$(require_value "$receipt" action)" "$receipt" >> "$index"
+        is_pr_number "$attempt" && [ "$receipt" = "$action_receipt_directory/$attempt.tsv" ] || return 1
+        operation=$(require_value "$receipt" action) || return 1
+        status=$(require_value "$receipt" write_status) || return 1
+        expected=$(require_value "$receipt" expected_head) || return 1
+        target_repo=$(require_value "$receipt" repository) || return 1
+        target_pr=$(require_value "$receipt" pr) || return 1
+        grant=$(require_value "$receipt" authority_receipt_ref) || return 1
+        is_pr_number "$target_pr" && is_token "$grant" || return 1
+        is_head "$expected" || return 1
+        case "$operation:$status" in
+            mark-ready:REFUSED) continue ;; # Never dispatched
+            mark-ready:PENDING|mark-ready:ACKNOWLEDGED|mark-ready:UNCERTAIN|mark-ready:FAILED)
+                if [ "$(read_value "$receipt" confirmation_status || echo -)" = CONFIRMED ]; then
+                    [ "$(require_value "$receipt" confirmed_draft)" = no ] &&
+                    [ -n "$(require_value "$receipt" confirmation_collection)" ] &&
+                    [ -n "$(require_value "$receipt" confirmation_snapshot_sha256)" ] || return 1
+                    status=CONFIRMED
+                fi ;;
+            merge:FAILED|close:FAILED|merge:REFUSED|close:REFUSED|merge:SUCCEEDED|close:SUCCEEDED) ;;
+            *) return 1 ;;
+        esac
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$attempt" "$target_repo" "$target_pr" "$status" "$operation" "$receipt" "$expected" "$grant" >> "$index" || return 1
     done
     pending=$(awk -F '\t' '
-        { key=$2 FS $3; if ($1+0 > latest[key]+0) { latest[key]=$1; status[key]=$4; row[key]=$0 } }
-        END { for (key in latest) if (status[key] == "FAILED" || status[key] == "REFUSED")
+        { key=$2 FS $3 FS $5; if ($1+0 > latest[key]+0) { latest[key]=$1; status[key]=$4; row[key]=$0 } }
+        END { for (key in latest) if (status[key]!="SUCCEEDED" && status[key]!="CONFIRMED")
             if (!chosen || latest[key]+0 < chosen+0) { chosen=latest[key]; result=row[key] }
             if (chosen) print result }
-    ' "$index")
+    ' "$index") || return 1
     [ -n "$pending" ] || return 0
     pending_repository=$(printf '%s\n' "$pending" | cut -f2)
     pending_pr=$(printf '%s\n' "$pending" | cut -f3)
     pending_action=$(printf '%s\n' "$pending" | cut -f5)
     last_action_receipt=$(printf '%s\n' "$pending" | cut -f6)
+    if [ "$pending_action" = mark-ready ]; then
+        reconcile_promotion
+        return $?
+    fi
+    if [ "$(require_value "$last_action_receipt" write_status)" = FAILED ]; then
+        retry_receipt=$last_action_receipt
+    elif [ "$(require_value "$last_action_receipt" error_class)" = HEAD_CHANGED_BEFORE_RETRY ]; then
+        emit_result BLOCKED RETIREMENT_ACTION_STALE
+        return 2
+    fi
     state=$(awk -F '\t' -v repository="$pending_repository" -v pr="$pending_pr" \
         'NR>1 && $1==repository && $2==pr { print $3; found++ } END { if (found!=1) exit 1 }' \
         "$collection/managed/results.tsv") || {
@@ -420,26 +514,17 @@ prioritize_unresolved_failure() {
 }
 
 previous_successful_action() {
-    successful_head=-
-    for receipt in "$action_receipt_directory"/*.tsv; do
-        [ -f "$receipt" ] || continue
-        validate_key_value_file "$receipt" || {
-            printf 'cockswain: malformed durable action receipt: %s\n' "$receipt" >&2
-            exit 65
-        }
-        receipt_repository=$(require_value "$receipt" repository)
-        receipt_pr=$(require_value "$receipt" pr)
-        receipt_status=$(require_value "$receipt" write_status)
-        [ "$receipt_repository" = "$selected_repository" ] &&
-        [ "$receipt_pr" = "$selected_pr" ] &&
-        [ "$receipt_status" = SUCCEEDED ] || continue
-        receipt_head=$(require_value "$receipt" expected_head)
-        is_head "$receipt_head" || {
-            printf 'cockswain: invalid successful action head in %s\n' "$receipt" >&2
-            exit 65
-        }
-        successful_head=$receipt_head
-    done
+    awk -F '\t' -v r="$selected_repository" -v p="$selected_pr" -v a="$selected_next_action" -v h="$selected_head" '
+        $2==r && $3==p && ($4=="SUCCEEDED" || $4=="CONFIRMED") && $5==a && ("h" $7)==("h" h) {found=1}
+        END {exit !found}
+    ' "$index"
+}
+
+promotion_fields() {
+    [ "$selected_next_action" = mark-ready ] || return 0
+    printf 'collection_owner\t%s\ncollection_sequence\t%s\n' "$selected_owner" "$collection_sequence"
+    printf 'expected_base\t%s\nbase_ref\t%s\n' "$expected_base" "$base_ref"
+    printf 'promotion_condition\t%s\nsnapshot_sha256\t%s\n' "$promotion_condition" "$snapshot_digest"
 }
 
 write_action_receipt() {
@@ -454,19 +539,23 @@ write_action_receipt() {
     write_exit_status=$9
     write_stdout_file=${10}
     write_stderr_file=${11}
-    sequence=$(next_sequence "$action_receipt_directory")
+    sequence=${dispatch_sequence:-$(next_sequence "$action_receipt_directory")}
     receipt=$action_receipt_directory/$sequence.tsv
     temporary=$receipt.$$.tmp
     now=$(timestamp)
     {
         printf 'schema\tcockswain-retirement-action-receipt-v1\n'
         printf 'attempt_id\t%s\n' "$sequence"
-        printf 'attempted_at\t%s\n' "$now"
+        printf 'attempted_at\t%s\n' "${dispatch_time:-$now}"
+        promotion_fields
         printf 'repository\t%s\n' "$selected_repository"
         printf 'pr\t%s\n' "$selected_pr"
         printf 'action\t%s\n' "$selected_next_action"
         printf 'expected_head\t%s\n' "$write_expected_head"
         printf 'observed_head\t%s\n' "$write_observed_head"
+        if [ "$selected_next_action" = mark-ready ]; then
+            printf 'observed_base\t%s\nexecutor\t%s\n' "$result_observed_base" "${promotion_command:--}"
+        fi
         printf 'collection_scope\t%s\n' "$selected_scope"
         printf 'collection_digest\t%s\n' "$selected_collection_digest"
         printf 'queue_count\t%s\n' "$selected_queue_count"
@@ -511,19 +600,38 @@ parse_action_result() {
     [ "$result_expected_head" = "$selected_head" ] &&
     [ "$result_action" = "$selected_next_action" ] &&
     { [ "$result_observed_head" = - ] || is_head "$result_observed_head"; } &&
-    { [ "$result_status" = SUCCEEDED ] || [ "$result_status" = FAILED ]; } &&
+    { [ "$result_status" = SUCCEEDED ] || [ "$result_status" = FAILED ] ||
+      [ "$selected_next_action:$result_status" = mark-ready:UNCERTAIN ]; } &&
     { [ "$result_retryable" = yes ] || [ "$result_retryable" = no ]; } &&
     is_token "$result_error_class" &&
     [ -n "$result_error_message" ] || return 1
 
+    if [ "$selected_next_action" = mark-ready ]; then
+        result_observed_base=$(read_value "$result_file" observed_base) || return 1
+        [ "$(read_value "$result_file" expected_base)" = "$expected_base" ] &&
+        [ "$(read_value "$result_file" base_ref)" = "$base_ref" ] &&
+        { [ "$result_observed_base" = - ] || is_head "$result_observed_base"; } || return 1
+        if [ "$result_status" = FAILED ] && [ "$result_error_class" = - ]; then return 1; fi
+        if [ "$result_status" = FAILED ] && [ "$result_retryable" = no ]; then
+            [ "$result_outcome" = NOT_APPLIED ] &&
+            { [ "$result_pre_action_state" = UNKNOWN ] || [ "$result_pre_action_state" = DRAFT ]; }
+            return $?
+        fi
+        [ "$result_observed_base" = "$expected_base" ] &&
+        [ "$result_observed_head" = "$selected_head" ] &&
+        [ "$result_pre_action_state" = DRAFT ] || return 1
+        if [ "$result_status" = UNCERTAIN ]; then
+            [ "$result_outcome" = UNKNOWN ] && [ "$result_retryable" = no ] && [ "$result_error_class" != - ]
+            return $?
+        fi
+    fi
     if [ "$result_status" = SUCCEEDED ]; then
         [ "$result_observed_head" = "$selected_head" ] &&
-        [ "$result_pre_action_state" = READY ] &&
         [ "$result_retryable" = no ] &&
         [ "$result_error_class" = - ] &&
         [ "$result_error_message" = - ] || return 1
-        case "$selected_next_action:$result_outcome" in
-            merge:MERGED|close:CLOSED) ;;
+        case "$selected_next_action:$result_pre_action_state:$result_outcome" in
+            merge:READY:MERGED|close:READY:CLOSED|mark-ready:DRAFT:MARKED_READY) ;;
             *) return 1 ;;
         esac
     else
@@ -540,10 +648,9 @@ write_stale_retry_receipt() {
 }
 
 while :; do
-    if [ "$actions_attempted" -ge "$action_limit" ]; then
-        emit_result BLOCKED RETIREMENT_ACTION_LIMIT_REACHED
-        exit 0
-    fi
+    dispatch_sequence=
+    dispatch_time=
+    result_observed_base=-
 
     collection_sequence=$(next_collection_sequence)
     collection=$collection_directory/$collection_sequence
@@ -584,20 +691,38 @@ while :; do
         exit 0
     fi
 
-    if [ "$selected_action" != CONTINUE ] || [ "$selected_reason" != READY ] ||
-       { [ "$selected_next_action" != merge ] && [ "$selected_next_action" != close ]; }; then
-        emit_result "$selected_action" "$selected_reason"
-        exit 0
-    fi
+    case "$selected_action:$selected_reason:$selected_next_action" in
+        CONTINUE:READY:merge|CONTINUE:READY:close|CONTINUE:DRAFT:mark-ready) ;;
+        *) emit_result "$selected_action" "$selected_reason"; exit 0 ;;
+    esac
 
     is_pr_number "$selected_pr" && is_head "$selected_head" || {
         emit_result BLOCKED RETIREMENT_SELECTOR_INVALID_IDENTITY
         exit 0
     }
 
-    if ! load_authority_observation "$collection"; then
-        empty=$work/empty-authority-$collection_sequence
-        : > "$empty"
+    empty=$work/empty
+    : > "$empty"
+    if [ "$selected_next_action" = mark-ready ]; then
+        if ! inspect_promotion "$selected_repository" "$selected_pr" ||
+           [ "$(read_value "$promotion_state" head)" != "$selected_head" ] ||
+           [ "$(read_value "$promotion_state" next_action)" != mark-ready ]; then
+            emit_result BLOCKED RETIREMENT_PROMOTION_OBSERVATION_INVALID
+            exit 0
+        fi
+        expected_base=$(require_value "$promotion_state" base_sha)
+        base_ref=$(require_value "$promotion_state" base_ref)
+        promotion_condition=$(require_value "$promotion_state" promotion_condition)
+        snapshot_digest=$(require_value "$promotion_state" snapshot_sha256)
+        authority_kind=explicit-mark-ready
+        if ! authority_receipt_ref=$(read_value "$promotion_state" promotion_receipt_ref); then
+            authority_receipt_ref=unknown
+            write_action_receipt "$selected_head" "$selected_head" DRAFT REFUSED NOT_APPLIED no \
+                AUTHORIZATION_OBSERVATION_INVALID 'missing-or-invalid-mark-ready-grant' 0 "$empty" "$empty"
+            emit_result BLOCKED RETIREMENT_AUTHORIZATION_INVALID
+            exit 0
+        fi
+    elif ! load_authority_observation "$collection"; then
         authority_kind=unknown
         authority_receipt_ref=unknown
         write_action_receipt "$selected_head" - UNKNOWN REFUSED NOT_APPLIED no \
@@ -606,17 +731,11 @@ while :; do
         exit 0
     fi
 
-    if [ "$apply" != yes ]; then
-        emit_result READY RETIREMENT_ACTION_PLANNED
-        exit 0
-    fi
-
-    previous_successful_action
-    if [ "$successful_head" = "$selected_head" ]; then
-        empty=$work/empty-post-action-$collection_sequence
-        : > "$empty"
-        write_action_receipt "$selected_head" "$selected_head" UNKNOWN REFUSED NOT_APPLIED no \
-            POST_ACTION_RECOLLECTION_FAILED 'previous-successful-retirement-remains-open' 0 "$empty" "$empty"
+    if previous_successful_action; then
+        if [ "$selected_next_action" != mark-ready ]; then
+            write_action_receipt "$selected_head" "$selected_head" UNKNOWN REFUSED NOT_APPLIED no \
+                POST_ACTION_RECOLLECTION_FAILED 'previous-successful-retirement-remains-open' 0 "$empty" "$empty"
+        fi
         emit_result BLOCKED RETIREMENT_ACTION_UNCONFIRMED
         exit 0
     fi
@@ -639,6 +758,22 @@ while :; do
         exit 0
     fi
 
+    if [ "$apply" != yes ]; then
+        emit_result READY RETIREMENT_ACTION_PLANNED
+        exit 0
+    fi
+    # The budget limits dispatch, never the observation that must follow it.
+    if [ "$actions_attempted" -ge "$action_limit" ]; then
+        emit_result BLOCKED RETIREMENT_ACTION_LIMIT_REACHED
+        exit 0
+    fi
+    executor=$action_command
+    if [ "$selected_next_action" = mark-ready ]; then executor=$promotion_command; fi
+    if [ ! -f "$executor" ] || [ ! -x "$executor" ]; then
+        emit_result BLOCKED RETIREMENT_EXECUTOR_MISSING
+        printf 'required_action\t%s\n' "$selected_next_action"
+        exit 0
+    fi
     request=$work/request-$collection_sequence.tsv
     {
         printf 'schema\tcockswain-retirement-action-request-v1\n'
@@ -652,13 +787,38 @@ while :; do
         printf 'queue_state\t%s\n' "$selected_queue_state"
         printf 'authority_kind\t%s\n' "$authority_kind"
         printf 'authority_receipt_ref\t%s\n' "$authority_receipt_ref"
+        promotion_fields
     } > "$request"
 
     action_stdout=$work/action-$collection_sequence.out
     action_stderr=$work/action-$collection_sequence.err
     action_status=0
-    "$action_command" "$request" > "$action_stdout" 2> "$action_stderr" || action_status=$?
+    if [ "$selected_next_action" = mark-ready ]; then
+        # Publish intent before crossing the process boundary. A crash
+        # leaves an uncertain attempt, never a license to dispatch again.
+        dispatch_sequence=$(next_sequence "$action_receipt_directory")
+        dispatch_time=$(timestamp)
+        write_action_receipt "$selected_head" - DRAFT PENDING UNKNOWN no \
+            DISPATCH_PENDING 'awaiting-executor' - "$empty" "$empty"
+    fi
+    "$executor" "$request" > "$action_stdout" 2> "$action_stderr" || action_status=$?
     actions_attempted=$((actions_attempted + 1))
+
+    if [ "$selected_next_action" = mark-ready ]; then
+        if ! parse_action_result "$action_stdout" ||
+           { [ "$result_status" = SUCCEEDED ] && [ "$action_status" -ne 0 ]; }; then
+            result_observed_base=-
+            write_action_receipt "$selected_head" - UNKNOWN UNCERTAIN UNKNOWN no \
+                EXECUTOR_PROTOCOL_FAILURE 'unverified-mark-ready-response' "$action_status" "$action_stdout" "$action_stderr"
+        else
+            status=$result_status
+            [ "$status" != SUCCEEDED ] || status=ACKNOWLEDGED
+            write_action_receipt "$selected_head" "$result_observed_head" "$result_pre_action_state" \
+                "$status" "$result_outcome" "$result_retryable" "$result_error_class" "$result_error_message" \
+                "$action_status" "$action_stdout" "$action_stderr"
+        fi
+        continue
+    fi
 
     if ! parse_action_result "$action_stdout"; then
         write_action_receipt "$selected_head" - UNKNOWN FAILED NOT_APPLIED no \

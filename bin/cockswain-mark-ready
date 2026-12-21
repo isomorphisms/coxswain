@@ -1,0 +1,98 @@
+#!/bin/sh
+# Optional review-only executor for cockswain-retirement-loop --apply.
+# The configured account collector and this command must use the same identity.
+set -eu
+umask 077
+[ "$#" -eq 1 ] || exit 64
+request=$1
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+
+value() {
+    awk -F '\t' -v k="$2" '
+        NF!=2 || $2=="" || seen[$1]++ {bad=1}
+        $1==k {print $2}
+        END {exit (bad || !seen[k])}
+    ' "$1"
+}
+
+[ "$(value "$request" schema)" = cockswain-retirement-action-request-v1 ] &&
+[ "$(value "$request" action)" = mark-ready ] &&
+[ "$(value "$request" authority_kind)" = explicit-mark-ready ] || exit 65
+repo=$(value "$request" repository)
+pr=$(value "$request" pr)
+head=$(value "$request" expected_head)
+base=$(value "$request" expected_base)
+ref=$(value "$request" base_ref)
+owner=$(value "$request" collection_owner)
+snapshot=$(value "$request" snapshot_sha256)
+condition=$(value "$request" promotion_condition)
+grant=$(value "$request" authority_receipt_ref)
+observed=-
+observed_base=-
+
+report() {
+    printf '%s\t%s\n' schema cockswain-retirement-action-result-v1 repository "$repo" pr "$pr" \
+        action mark-ready expected_head "$head" observed_head "$observed" \
+        expected_base "$base" observed_base "$observed_base" base_ref "$ref" \
+        pre_action_state "$1" status "$2" result "$3" retryable no error_class "$4" error_message "$5"
+}
+
+refuse() {
+    report UNKNOWN FAILED NOT_APPLIED "$1" "$2"
+    exit 1
+}
+
+# Re-read policy, checks and both revisions. A new account digest can be
+# legitimate when other PRs move, but this PR's observations must match.
+account=$work/account
+mkdir "$account"
+"${COCKSWAIN_RETIREMENT_COLLECT_CMD:?}" "$account" > "$work/collect" &&
+"$here/cockswain-pr-retirement" "$account" > "$work/decision" &&
+"$here/cockswain-promotion-state" "$account" "$repo" "$pr" > "$work/state" ||
+    refuse REFRESH_FAILED cannot-verify-current-draft
+
+observed=$(value "$work/state" head)
+observed_base=$(value "$work/state" base_sha)
+[ "$head" = "$observed" ] && [ "$base" = "$observed_base" ] &&
+[ "$ref" = "$(value "$work/state" base_ref)" ] &&
+[ "$(value "$account/collection.tsv" owner)" = "$owner" ] &&
+[ "$(value "$work/state" next_action)" = mark-ready ] &&
+[ "$(value "$work/state" snapshot_sha256)" = "$snapshot" ] &&
+[ "$(value "$work/state" promotion_condition)" = "$condition" ] &&
+[ "$(value "$work/state" promotion_receipt_ref)" = "$grant" ] ||
+    refuse STALE_REQUEST draft-or-authority-changed
+
+# Ready-for-review has no atomic expected-head parameter. Check again
+# immediately before dispatch. Never treat incomplete reviews as clearance.
+gh api --hostname github.com graphql -f owner="${repo%/*}" -f name="${repo#*/}" -F number="$pr" -f query='
+    query($owner:String!, $name:String!, $number:Int!) {
+      repository(owner:$owner, name:$name) {
+        nameWithOwner
+        pullRequest(number:$number) {
+          number state isDraft headRefOid baseRefOid baseRefName mergeable reviewDecision
+          reviewThreads(first:100) { pageInfo { hasNextPage } nodes { isResolved } }
+        }
+      }
+    }' > "$work/live" || refuse REFRESH_FAILED cannot-read-live-review
+observed=$(jq -er '.data.repository.pullRequest.headRefOid' "$work/live") || refuse REFRESH_FAILED missing-head
+observed_base=$(jq -er '.data.repository.pullRequest.baseRefOid' "$work/live") || refuse REFRESH_FAILED missing-base
+jq -e --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$base" --arg ref "$ref" '
+    .errors == null and .data.repository.nameWithOwner == $repo and
+    (.data.repository.pullRequest |
+        .number == $pr and .state == "OPEN" and .isDraft == true and .mergeable == "MERGEABLE" and
+        .headRefOid == $head and .baseRefOid == $base and .baseRefName == $ref and
+        has("reviewDecision") and
+        (.reviewDecision == null or .reviewDecision == "APPROVED" or .reviewDecision == "REVIEW_REQUIRED") and
+        .reviewThreads.pageInfo.hasNextPage == false and
+        (.reviewThreads.nodes | type == "array" and all(.[]; .isResolved == true)))
+' "$work/live" > /dev/null || refuse STALE_REQUEST draft-or-review-changed
+
+if gh pr ready "$pr" --repo "github.com/$repo" >&2; then
+    report DRAFT SUCCEEDED MARKED_READY - -
+else
+    # A transport error after dispatch does not prove the write failed.
+    report DRAFT UNCERTAIN UNKNOWN GITHUB_WRITE_UNCONFIRMED inspect-before-retry
+    exit 1
+fi

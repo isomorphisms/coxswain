@@ -57,6 +57,16 @@ while IFS= read -r pr; do
         "receipt_ref\tfixture-authority-$pr" \
         'action\trefresh-authorization' > "$snapshot/authorization.tsv"
     result=READY
+    if [ "$(cat "$LOOP_TEST_STATE/mode")" = draft ] && [ "$pr" = 2 ]; then
+        result=BLOCKED
+        base=2222222222222222222222222222222222222222
+        printf '%s\t%s\n' base_ref example reported_base_sha "$base" live_base_sha "$base" \
+            draft yes mergeable yes promotion_state PASS promotion_action mark-ready \
+            promotion_condition probe >> "$snapshot/pr.tsv"
+        printf 'status\tcode\tobject_kind\tobject_ref\thead\taction\tdetail\n' > "$snapshot/result.tsv"
+        printf 'BLOCKED\tDRAFT\tpr\tisomorphisms/example#2\t%s\tmark-ready\tcondition=probe\n' \
+            "$head" >> "$snapshot/result.tsv"
+    fi
     if [ -f "$LOOP_TEST_STATE/failed-once" ]; then
         case $(cat "$LOOP_TEST_STATE/mode") in
             failure-becomes-human)
@@ -67,6 +77,12 @@ while IFS= read -r pr; do
                 fi
                 ;;
         esac
+    fi
+    if [ "$result" = READY ]; then
+        printf 'draft\tno\n' >> "$snapshot/pr.tsv"
+        printf 'status\tcode\tobject_kind\tobject_ref\thead\taction\tdetail\n' > "$snapshot/result.tsv"
+        printf 'READY\tREADY\tpr\tisomorphisms/example#%s\t%s\tmerge\tall-required-conditions-satisfied\n' \
+            "$pr" "$head" >> "$snapshot/result.tsv"
     fi
     printf 'isomorphisms/example\t%s\t%s\n' "$pr" "$result" >> "$output/managed/results.tsv"
     count=$((count + 1))
@@ -216,6 +232,14 @@ test "$(receipt_count "$run/actions")" -eq 3
 test "$(receipt_count "$run/collection-receipts")" -eq 4
 awk -F '\t' 'NR==1 && $1==1 && NR+0 { first=1 } NR==2 && $1==2 { second=1 } NR==3 && $1==3 { third=1 } END {exit !(first && second && third && NR==3)}' "$state/actions.log"
 
+# A summary and a merge grant cannot substitute for the six observation files.
+setup_case draft draft '2 3' 0
+run_controller "$state" "$run" "$work/draft.out"
+assert_field "$work/draft.out" state BLOCKED
+assert_field "$work/draft.out" reason_code RETIREMENT_PROMOTION_OBSERVATION_INVALID
+test "$(wc -l < "$state/actions.log")" -eq 1
+assert_field "$state/actions.log" 3 "$H1"
+
 # A first failed write remains durable state.  The next pass recollects the
 # same exact head, retries it, then continues to the independent READY row.
 setup_case retry retry-once '1 2' 0
@@ -234,6 +258,10 @@ assert_field "$work/stale-head.out" state BLOCKED
 assert_field "$work/stale-head.out" reason_code RETIREMENT_ACTION_STALE
 test "$(receipt_count "$run/actions")" -eq 2
 grep -F 'error_class	HEAD_CHANGED_BEFORE_RETRY' "$run/actions/2.tsv" >/dev/null
+test "$(wc -l < "$state/actions.log")" -eq 1
+
+run_controller "$state" "$run" "$work/stale-head-restart.out"
+assert_field "$work/stale-head-restart.out" reason_code RETIREMENT_ACTION_STALE
 test "$(wc -l < "$state/actions.log")" -eq 1
 
 # A failed PR changing classification cannot hide behind another READY PR.

@@ -95,14 +95,15 @@ unfinished work. The record does not establish live freshness or grant merge aut
 `bin/cockswain-retirement-loop [--apply] RUN_DIRECTORY` is the surrounding
 execution loop. It preserves the selector's one-action contract: it collects a
 complete account state, records the observed count and queue threshold, selects
-one action, executes one authorized `merge` or `close`, then recollects before
+one action, executes an authorized `merge`, `close` or `mark-ready`, then recollects before
 asking the selector again. Set `COCKSWAIN_RETIREMENT_COLLECT_CMD` to an
 executable that accepts one output-directory argument and writes the current
-ai-ci account collection. `--apply` also requires
-`COCKSWAIN_RETIREMENT_ACTION_CMD`, an executable that accepts one request TSV,
-rechecks the exact head and authority immediately before mutation, and writes a
-strict `cockswain-retirement-action-result-v1` result to stdout. The controller
-records only digest-bound command output, not credentials or raw command logs.
+ai-ci account collection. With `--apply`, `COCKSWAIN_RETIREMENT_ACTION_CMD`
+accepts one request TSV, rechecks the exact head and authority immediately
+before mutation, and writes a strict `cockswain-retirement-action-result-v1`
+result to stdout. Set `COCKSWAIN_RETIREMENT_PROMOTION_CMD` for a separate
+review executor. A missing executor blocks dispatch. The loop takes an
+exclusive `flock` on the run directory and records command output digests.
 
 Unresolved failed writes take priority before accepting the next selector
 decision. A changed classification or disappearance from the open collection
@@ -128,10 +129,11 @@ After the bounded retry budget is exhausted, the loop returns the explicit
 `RETIREMENT_ACTION_FAILED` or `RETIREMENT_ACTION_RETRY_EXHAUSTED` state rather
 than quietly returning the PR to a generic READY pool.
 
-Draft routing follows the declared promotion action: `mark-ready` continues,
-`wait`/`hold-draft` waits, and an unrecognized owner decision escalates. A green
-draft therefore does not remain stuck after its promotion condition is met,
-while an intentional evaluation draft is not churned as repair work.
+A named draft hold stays in effect even when CI fails. For promotion, set
+`AICI_ROOT` to a trusted ai-ci checkout. The loop recomputes the classifier
+result, requires a separate review grant and confirms the same head and
+base out of draft on a later complete sweep. See the [review grant,
+executor contract and offline replay](docs/draft-promotion.md).
 
 ## Candidate models
 

@@ -104,17 +104,6 @@ while IFS="$tab" read -r repository pr result; do
     slug=$(printf '%s-%s' "$repository" "$pr" | tr '/' '-')
     snapshot=$account_output/managed/$slug
 
-    if [ "$result" = READY ]; then
-        head=$(awk -F '\t' '$1=="head_sha" {print $2; found=1} END {if (!found) exit 1}' "$snapshot/pr.tsv")
-        printf '10\tCONTINUE\tREADY\t%s\t%s\t%s\tmerge\tall-required-conditions-satisfied\n' \
-            "$repository" "$pr" "$head" >> "$candidates"
-        continue
-    fi
-
-    [ "$result" = BLOCKED ] || {
-        printf 'cockswain: unknown retirement result for %s#%s: %s\n' "$repository" "$pr" "$result" >&2
-        exit 65
-    }
     [ -f "$snapshot/result.tsv" ] || {
         printf 'cockswain: missing merge-state result for %s#%s\n' "$repository" "$pr" >&2
         exit 66
@@ -125,7 +114,32 @@ while IFS="$tab" read -r repository pr result; do
     reason=$(awk -F '\t' '$1=="reason_code" {print $2}' "$work/state-$pr.tsv")
     head=$(awk -F '\t' '$1=="head" {print $2}' "$work/state-$pr.tsv")
     next_action=$(awk -F '\t' '$1=="next_action" {print $2}' "$work/state-$pr.tsv")
-    detail=$(awk -F '\t' '$1=="detail" {$1=""; sub(/^\t/,""); print}' OFS='\t' "$work/state-$pr.tsv")
+    detail=$(awk -F '\t' '
+        $1=="object_ref" { ref=$2 }
+        $1=="detail" { print "object=" ref ";" $2 }
+    ' "$work/state-$pr.tsv")
+
+    # Neither the summary nor a copied detail row may upgrade a draft.
+    if [ "$result" = READY ] || [ "$reason" = READY ]; then
+        [ "$result:$reason:$next_action" = READY:READY:merge ] &&
+        awk -F '\t' -v repo="$repository" -v pr="$pr" -v head="$head" -v result="$snapshot/result.tsv" '
+            FILENAME==result {
+                if (FNR>1 && ($3!="pr" || $4!=repo "#" pr || ("h" $5)!=("h" head))) bad=1
+                next
+            }
+            NF!=2 || seen[$1]++ { bad=1 }
+            { v[$1]=$2 }
+            END { exit (bad || v["schema"]!="aici-pr-observation-v1" || v["draft"]!="no" ||
+                v["repository"]!=repo || v["pr"]!=pr || ("h" v["head_sha"])!=("h" head) ||
+                length(head)!=40 || head !~ /^[0-9a-f]+$/) }
+        ' "$snapshot/result.tsv" "$snapshot/pr.tsv" || {
+            echo 'cockswain: inconsistent READY state; recollect before retirement' >&2
+            exit 65
+        }
+        printf '10\tCONTINUE\tREADY\t%s\t%s\t%s\tmerge\tall-required-conditions-satisfied\n' \
+            "$repository" "$pr" "$head" >> "$candidates"
+        continue
+    fi
 
     case $action in
         CONTINUE) priority=20 ;;
@@ -134,6 +148,39 @@ while IFS="$tab" read -r repository pr result; do
         DONE) priority=60 ;;
         *) echo "cockswain: invalid merge-state action: $action" >&2; exit 65 ;;
     esac
+    if [ "$next_action" = mark-ready ]; then
+        # Keep a copied policy or a result for another PR out of the
+        # promotion queue. The live review step rechecks both refs again.
+        if awk -F '\t' -v repo="$repository" -v pr="$pr" -v head="$head" -v detail="$detail" '
+            NF!=2 || seen[$1]++ { bad=1 }
+            { v[$1]=$2 }
+            END {
+                base=v["live_base_sha"]
+                exit (bad || v["schema"]!="aici-pr-observation-v1" ||
+                    v["repository"]!=repo || v["pr"]!=pr || ("h" v["head_sha"])!=("h" head) ||
+                    length(head)!=40 || head !~ /^[0-9a-f]+$/ ||
+                    length(base)!=40 || base !~ /^[0-9a-f]+$/ ||
+                    v["base_ref"]=="" || ("b" v["reported_base_sha"])!=("b" base) ||
+                    v["mergeable"]!="yes" || v["draft"]!="yes" ||
+                    v["promotion_state"]!="PASS" || v["promotion_action"]!="mark-ready" ||
+                    detail!=("object=" repo "#" pr ";condition=" v["promotion_condition"]))
+            }
+        ' "$snapshot/pr.tsv"; then
+            # A review grant belongs to one exact PR. A lower-numbered
+            # draft with copied settings must not starve an authorized one.
+            priority=16
+            if [ -f "$snapshot/authorization.tsv" ] &&
+               "$script_directory/cockswain-promotion-state" "$account_output" "$repository" "$pr" > "$work/grant.tsv" &&
+               grep -q '^promotion_receipt_ref[[:space:]]' "$work/grant.tsv"; then
+                priority=15
+            fi
+        else
+            priority=20
+            action=CONTINUE
+            reason=DRAFT_SNAPSHOT_MISMATCH
+            next_action=refresh-promotion-evidence
+        fi
+    fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$priority" "$action" "$reason" "$repository" "$pr" "$head" "$next_action" "$detail" >> "$candidates"
 done
