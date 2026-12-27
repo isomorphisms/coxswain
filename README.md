@@ -15,6 +15,10 @@ This repository contains the first executable supervisor/evaluation harness. It 
 
 The public chat corpus under `corpus/chat-history/` is strictly verbatim. Summaries and reconstructed context live under `corpus/derived-context/` and do not count as transcript evidence.
 
+[Blackball teacher profiles](docs/blackball-teachers.md) tracks every named teacher
+through research and independent source review. New people and changed evidence
+return to the queue automatically on the next pass.
+
 ## OpenAI developer API mirror
 
 The complete OpenAPI repository published by `openai/openai-openapi` is pinned under `vendor/openai-api/upstream`. `vendor/openai-api/UPSTREAM` records the exact source revision; `sh bin/update-openai-api-mirror` advances the pinned mirror deliberately.
