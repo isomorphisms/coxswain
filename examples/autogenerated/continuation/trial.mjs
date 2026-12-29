@@ -29,14 +29,18 @@ const target = job => join(job.repo,scope[job.task]);
 const digest = job => hash(readFileSync(target(job)));
 const claim = job => join(git(job.repo,'rev-parse','--absolute-git-dir'),'coxswain-local-trial');
 const binding = job => hash(JSON.stringify([job,load('context'),load('request.json'),load('reply.json')]));
+const instruments = () => [here, fileURLToPath(new URL('observe.mjs',import.meta.url)),
+  bin('supervise'), bin('dispatch'), join(root,'schemas/supervisor-result.jq'),
+  join(root,'prompts/supervisor.md')].map(path => hash(readFileSync(path)));
 
 function fresh(job, after=false) {
   assert.equal(realpathSync(job.repo),job.repo);
   assert.equal(git(job.repo,'rev-parse','HEAD'),job.head,'head moved');
   assert.equal(git(job.repo,'symbolic-ref','HEAD'),job.branch,'branch moved');
   assert.equal(hash(load('context')),job.context,'context changed');
+  assert.equal(hash(read(job.context_path)),job.context,'source context changed');
   assert.equal(hash(load('request.json')),job.request,'request changed');
-  assert.equal(hash(read(join(root,'prompts/supervisor.md'))),job.contract,'contract changed');
+  assert.deepEqual(instruments(),job.instruments,'trial code or contract changed');
   const changes = git(job.repo,'status','--porcelain','--untracked-files=all');
   if (after) {
     assert.ok(!changes || changes === ' M '+scope[job.task], 'out-of-scope change');
@@ -51,20 +55,24 @@ function prepare([task,workspace,worker,context]) {
   assert.ok(Object.hasOwn(scope,task) && worker && context);
   const repo = realpathSync(workspace);
   assert.equal(git(repo,'rev-parse','--show-toplevel'),repo);
-  const item = JSON.parse(read(context));
+  const context_path = resolve(context);
+  const contents = read(context_path);
+  const item = JSON.parse(contents);
+  assert.ok(item.goal?.trim() && item.done_when?.length && Array.isArray(item.chat_history));
   assert.equal(item.state.worker, worker);
   assert.equal(item.state.status,'idle');
   assert.equal(item.state.scope,scope[task]);
   assert.equal(item.state.authority,'local-only');
   mkdirSync(run,{mode:0o700});
-  save('context',read(context));
+  save('context',contents);
   const job = {task,repo,worker,id:randomUUID(),head:git(repo,'rev-parse','HEAD'),
     branch:git(repo,'symbolic-ref','HEAD'),context:hash(load('context')),
-    contract:hash(read(join(root,'prompts/supervisor.md')))};
+    context_path,instruments:instruments()};
   job.source = digest(job);
   assert.equal(job.head,item.state.head);
   assert.equal(job.source,item.state.source);
   assert.ok(!existsSync(claim(job)), 'prior delivery requires reconciliation');
+  assert.equal(git(repo,'status','--porcelain','--untracked-files=all'),'','workspace changed');
   job.before = observe(task,repo);
   assert.ok(job.before.failed.length,'baseline already passes');
   put('work.json',{...item,state:{...item.state,checks:job.before}});
@@ -88,7 +96,7 @@ function send(job,approval) {
   fresh(job);
   if (decision.action !== 'CONTINUE') {
     save('held',decision.action);
-    console.log(execute(bin('dispatch'),[file('reply.json')]).trim());
+    console.log(decision.human_question ?? decision.action);
     return; // A provisional DONE never retires an open failure.
   }
   assert.ok(!exists('held'));
@@ -114,9 +122,12 @@ function worker(job,command,[worker,id]) {
   }
   fresh(job);
   if (command === 'take') {
+    // Losing the acknowledgement must never make this packet consumable again.
+    save('consumed',job.id);
     save('ack',hash(load('packet')));
     process.stdout.write(load('packet'));
   } else {
+    assert.equal(load('consumed'),job.id);
     assert.equal(load('ack'),hash(load('packet')));
     save('started',digest(job));
     console.log(job.id,scope[job.task]);
@@ -124,10 +135,14 @@ function worker(job,command,[worker,id]) {
 }
 
 function reconcile(job) {
-  if (!exists('attempt')) return exists('held') ? 'HELD' : 'UNSENT';
+  if (!exists('attempt')) {
+    if (existsSync(claim(job))) return 'UNKNOWN';
+    return exists('held') ? 'HELD' : 'UNSENT';
+  }
   if (!exists('packet')) return 'UNKNOWN';
   verify_packet(job);
-  if (!exists('ack')) return 'UNKNOWN';
+  if (!exists('consumed') || !exists('ack')) return 'UNKNOWN';
+  assert.equal(load('consumed'),job.id);
   assert.equal(load('ack'),hash(load('packet')));
   if (!exists('started')) return 'ACK_ONLY';
   assert.equal(load('started'),job.source);
@@ -135,6 +150,9 @@ function reconcile(job) {
   fresh(job,true);
   assert.equal(load('returned'),digest(job),'result changed after return');
   const after = observe(job.task,job.repo);
+  const inventory = result => [...result.failed, ...result.passed].sort();
+  assert.ok(job.before.failed.length);
+  assert.deepEqual(inventory(after),inventory(job.before),'acceptance checks changed');
   fresh(job,true);
   assert.equal(load('returned'),digest(job));
   const outcome = after.failed.length === 0 && digest(job) !== job.source ? 'VERIFIED' : 'OPEN';
