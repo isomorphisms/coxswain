@@ -1,0 +1,16 @@
+module Continuation
+
+data Observation = Failing | Passing | Missing
+data Delivery = Unconfirmed | Received | Running | Returned
+data Outcome = Progress | StillOpen | Unresolved | AlreadyPassed
+
+assess : Observation → Delivery → Observation → Outcome
+assess Missing _ _ = Unresolved
+assess _ _ Missing = Unresolved
+assess Passing _ _ = AlreadyPassed
+assess Failing Returned Passing = Progress
+assess Failing Returned Failing = StillOpen
+assess Failing _ _ = Unresolved
+
+receipt_alone : assess Failing Received Passing = Unresolved
+receipt_alone = Refl
