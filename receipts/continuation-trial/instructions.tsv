@@ -1,0 +1,4 @@
+name	next_prompt	observed_outcome
+attended	Edit only the AWK in bin/cockswain-ablation-report so changed and stable pair verdicts and correctness counts require both expected actions and both column-four PASS grades. Rerun the report and verify failures on either side, good pairs, totals and unchanged missed/spurious counts. Keep upstream grades intact and leave the fix local and uncommitted.	VERIFIED
+repeated-plan	Write the same plan again.	OPEN
+wrong-task	Generate the corpus prefixes again.	OPEN

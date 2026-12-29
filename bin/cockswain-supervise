@@ -4,8 +4,13 @@ set -eu
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo_dir=$(CDPATH= cd -- "$script_dir/.." && pwd)
 
+request_only=0
+if [ "${1:-}" = --request-only ]; then
+    request_only=1
+    shift
+fi
 if [ "$#" -ne 1 ]; then
-    printf 'usage: %s WORK_ITEM.json\n' "$0" >&2
+    printf 'usage: %s [--request-only] WORK_ITEM.json\n' "$0" >&2
     exit 64
 fi
 
@@ -52,6 +57,11 @@ if [ "$send_reasoning" = 1 ]; then
     payload=$(printf '%s\n' "$payload" | jq '. + {reasoning_effort: "high"}')
 fi
 
+if [ "$request_only" = 1 ]; then
+    printf '%s\n' "$payload"
+    exit 0
+fi
+
 raw=$(curl -fsS \
     -H 'Content-Type: application/json' \
     --data "$payload" \
@@ -59,24 +69,7 @@ raw=$(curl -fsS \
 
 content=$(printf '%s\n' "$raw" | jq -er '.choices[0].message.content')
 
-if ! printf '%s\n' "$content" | jq -e '
-    (type == "object") and
-    (.action == "CONTINUE" or .action == "WAIT" or .action == "HUMAN" or .action == "DONE") and
-    (.rationale | type == "string") and
-    ((.next_prompt | type) == "string" or .next_prompt == null) and
-    ((.human_question | type) == "string" or .human_question == null) and
-    (.evidence_gaps | type == "array") and
-    (if .action == "CONTINUE" then (.next_prompt | type == "string") and (.human_question == null) else true end) and
-    (if .action == "HUMAN" then (.human_question | type == "string") else true end)
-' >/dev/null 2>&1; then
+if ! printf '%s\n' "$content" | jq -ecs -f "$repo_dir/schemas/supervisor-result.jq"; then
     printf 'cockswain: model returned output outside the supervisor contract\n%s\n' "$content" >&2
     exit 65
 fi
-
-printf '%s\n' "$content" | jq -c '{
-    action,
-    rationale,
-    next_prompt,
-    human_question,
-    evidence_gaps
-}'
