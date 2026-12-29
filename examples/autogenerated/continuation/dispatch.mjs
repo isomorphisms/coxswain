@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 // The existing test-dispatch contract. A successful child exit says nothing about progress.
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { realpathSync } from 'node:fs';
 
 const schema = fileURLToPath(new URL('../../../schemas/supervisor-result.jq', import.meta.url));
 
@@ -23,4 +22,4 @@ function dispatch() {
   process.exitCode = result.status ?? 1;
 }
 
-if (pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) dispatch();
+if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) dispatch();

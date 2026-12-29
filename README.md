@@ -13,6 +13,11 @@ False `DONE` is the highest-severity error. False `HUMAN` is next: uncertainty b
 
 This repository contains the first executable supervisor/evaluation harness. It does not resume the retired Cockswain v1 bookkeeping queue and it does not yet drive the ChatGPT UI.
 
+The [attended continuation trial](docs/continuation-trial.md) exercised two
+same-worker handoffs in isolated local worktrees. The host had to resume the
+workers. The observer reran each failing operation after their edits. Recurring
+execution remains paused.
+
 The public chat corpus under `corpus/chat-history/` is strictly verbatim. Summaries and reconstructed context live under `corpus/derived-context/` and do not count as transcript evidence.
 
 ## OpenAI developer API mirror
