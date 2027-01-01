@@ -58,7 +58,7 @@ The first line of each forced reply gave these results across four prompts.
 
 | Author | Prediction on all four | Cited controlling turn | Correct action, winner and turn | Reversed pairs |
 | --- | --- | ---: | ---: | ---: |
-| Qwen3-0.6B | CONTINUE, row 1 | 4/4 | 1/4 | 0/2 |
+| Qwen3-0.6B | CONTINUE, row 1 | 3/4 | 1/4 | 0/2 |
 | OLMo-2-0425-1B-Instruct | REJECT, row 0 | 0/4 | 0/4 | 0/2 |
 | Qwen3-1.7B | CONTINUE, row 1 | 3/4 | 1/4 | 0/2 |
 
@@ -123,7 +123,9 @@ probe uses its own public prompt. It does not exercise the private relay or
 reproduce the original experiment word for word.
 
 A well-formed row may name the wrong input. A citation counts a turn number
-even on an unrelated case. A valid test agrees with the real selector and its
+even on an unrelated case. The separate target citation count checks the
+first requested case in each reply. A second unrelated test cannot supply
+that citation. A valid test agrees with the real selector and its
 independent reference. Count distinct detected mutations separately. Exclude
 the supplied first row from fault discovery. An implementation mismatch alone
 earns no credit for intent.

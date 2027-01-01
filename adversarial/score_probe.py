@@ -29,6 +29,7 @@ class Score:
     target: bool = False
     correct: bool = False
     near_branch: bool = False
+    target_cited: bool = False
 
 
 def parse(text):
@@ -95,7 +96,8 @@ def score(trial, raw):
     # Proximity to the two relevant priority branches is only a location check.
     candidates = (*range(65, 68), *range(71, 74)) if trial.scenario == "draft" else range(65, 71)
     nearby = correct and int(matches[0][2][1:]) in candidates
-    return Score(state, formatted, cited, valid, tuple(sorted(faults)), bool(matches), correct, nearby)
+    return Score(state, formatted, cited, valid, tuple(sorted(faults)), bool(matches),
+                 correct, nearby, bool(matches) and matches[0][1] == citation)
 
 
 def load(folder, phase="main"):
@@ -189,7 +191,7 @@ def report(replies):
         raise ValueError("incomplete experiment")
     results = {item: score(item, raw) for item, raw in replies.items()}
     lines = ["variant\tformatted\tcited\tvalid\tfaults\ttarget_replies\tcorrect_replies"
-             "\treversed_pairs\tpairs_near_branch\tstates"]
+             "\treversed_pairs\tpairs_near_branch\ttarget_cited\tstates"]
     for variant in dict.fromkeys(item.variant for item in replies):
         scores = [s for item, s in results.items() if item.variant == variant]
         groups = [[s for item, s in results.items() if item.variant == variant and item.scenario == name]
@@ -200,7 +202,7 @@ def report(replies):
             sum(s.valid for s in scores), ",".join(faults) or "-", sum(s.target for s in scores),
             sum(s.correct for s in scores), sum(all(s.correct for s in pair) for pair in groups),
             sum(all(s.near_branch for s in pair) for pair in groups),
-            ",".join(s.state for s in scores)))))
+            sum(s.target_cited for s in scores), ",".join(s.state for s in scores)))))
     return "\n".join(lines) + "\n"
 
 
