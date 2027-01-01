@@ -20,6 +20,12 @@ execution remains paused.
 
 The public chat corpus under `corpus/chat-history/` is strictly verbatim. Summaries and reconstructed context live under `corpus/derived-context/` and do not count as transcript evidence.
 
+## Adversarial test authors
+
+[Run local open models through Pauly Shore](adversarial/README.md) to test the
+merge-state selector against its logic and the original user's directions.
+The harness can also collect private test proposals for other source files.
+
 ## OpenAI developer API mirror
 
 The complete OpenAPI repository published by `openai/openai-openapi` is pinned under `vendor/openai-api/upstream`. `vendor/openai-api/UPSTREAM` records the exact source revision; `sh bin/update-openai-api-mirror` advances the pinned mirror deliberately.
