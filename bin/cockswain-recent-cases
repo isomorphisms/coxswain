@@ -118,8 +118,7 @@ build)
               | if $history_messages == 0 then . else .[-$history_messages:] end
             )
         )
-      | [.case_id, (tojson)]
-      | @tsv
+      | .case_id + "\t" + tojson
     ' > "$tmp"
 
     while IFS="$(printf '\t')" read -r case_id case_json; do

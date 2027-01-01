@@ -3,3 +3,4 @@ eval/results/
 .models/
 *.token
 *.cookie
+__pycache__/

@@ -34,9 +34,20 @@ retryable=no
 error_class=REAUTHORIZATION_REQUIRED
 error_message=live-state-not-authorized
 if [ -f "$work/account/collection.tsv" ] &&
-   grep -qx "$(printf 'status\tCOMPLETE')" "$work/account/collection.tsv" &&
+   "$(dirname -- "$0")/cockswain-pr-retirement" "$work/account" > "$work/fresh-decision.tsv" &&
+   awk -F '\t' -v owner="$COCKSWAIN_ACCOUNT_OWNER" '$1=="owner" && $2==owner {ok++} END {exit ok!=1}' "$work/account/collection.tsv" &&
    awk -F '\t' -v r="$repository" -v p="$pr" 'NR>1 && $1==r && $2==p && $3=="READY" {ok++} END {exit !(ok==1)}' "$work/account/managed/results.tsv" &&
-   [ -f "$snapshot/pr.tsv" ] && [ -f "$snapshot/authorization.tsv" ]; then
+   awk -F '\t' -v r="$repository" -v p="$pr" '
+     NF!=2 || $1=="" || $2=="" || seen[FILENAME,$1]++ {bad=1}
+     FILENAME==ARGV[1] {pr[$1]=$2; next}
+     {auth[$1]=$2}
+     END {
+       exit (bad || pr["schema"]!="aici-pr-observation-v1" ||
+             pr["repository"]!=r || pr["pr"]!=p ||
+             auth["schema"]!="aici-merge-authorization-observation-v1" ||
+             auth["head_sha"]!=pr["head_sha"] || auth["head_sha"]!~/^[0-9a-f]{40}$/)
+     }
+   ' "$snapshot/pr.tsv" "$snapshot/authorization.tsv"; then
   observed=$(awk -F '\t' '$1=="head_sha" {print $2}' "$snapshot/pr.tsv")
   pre_state=READY
   current_kind=$(awk -F '\t' '$1=="authority_kind" {print $2}' "$snapshot/authorization.tsv")
