@@ -76,6 +76,15 @@ class CPUReceiver(unittest.TestCase):
             self.output.__getitem__.assert_called_with((0, slice(5, None)))
             self.assertEqual(self.tokenizer.decode.call_args.args[0], [31, 32])
 
+    def test_prefix_callback_receives_the_actual_prompt_length(self):
+        model = receiver.MODELS[0]
+        self.snapshot(model)
+        with patch("guided.constraint") as grammar:
+            receiver.reply(model, "request", users=3)
+            grammar.assert_called_once_with(self.tokenizer, 5, 42, 3)
+            self.assertIs(self.model.generate.call_args.kwargs["prefix_allowed_tokens_fn"],
+                          grammar.return_value)
+
     def test_never_grade_a_truncated_prompt_or_answer(self):
         model = receiver.MODELS[1]
         self.snapshot(model)

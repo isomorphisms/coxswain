@@ -111,8 +111,20 @@ def run(args, harness):
         raise ValueError("empty source")
     history = harness.History.load(args.archive, args.conversation) if args.archive else None
     modes = (["plain"] if args.control else []) + ["logic"] + (["intent"] if history else [])
-    task = harness.Task(source.decode(), coverage.decode(), PROPOSAL if args.source else TABLE,
-                        LIMIT, args.budget, history)
+    guided = getattr(args, "guided", False)
+    schema = PROPOSAL if args.source else TABLE
+    if guided:
+        if args.source or args.model not in cpu_receiver.MODELS:
+            raise ValueError("guided decoding requires a local CPU author and the built-in selector")
+        from guided import RISKS
+        schema = ("Write two distinct tests. Each must combine two ordered tokens. "
+                  "Cover the requested combination first if specified. "
+                  "Predict ACTION and INDEX before choosing the most relevant source line. "
+                  "Use this exact format for each test, without a header.\n"
+                  "TOKEN,TOKEN|ACTION|INDEX|LINE|USER|RISK\n" + merge_state.FORMAT.replace("1 to 4", "exactly 2")
+                  + " Choose RISK from " + ", ".join(RISKS) + ".")
+    task = harness.Task(source.decode(), coverage.decode(), schema, 2 if guided else LIMIT,
+                        args.budget, history)
     # Refuse an oversized intent packet before sending anything, including the logic control.
     prompts = {mode: task.prompt(mode) for mode in modes}
     output = args.output.resolve()
@@ -120,7 +132,7 @@ def run(args, harness):
     if history:
         (output / "sources.tsv").write_text(history.receipt(), encoding="utf-8")
     (output / "run.tsv").write_text(
-        f"model\t{repo}\nconfigured_revision\t{pin}\nsource_sha256\t{sha256(source).hexdigest()}\n"
+        f"decoding\t{'guided' if guided else 'free'}\nmodel\t{repo}\nconfigured_revision\t{pin}\nsource_sha256\t{sha256(source).hexdigest()}\n"
         f"coverage_sha256\t{sha256(coverage).hexdigest()}\nbudget\t{args.budget}\n"
         f"intent\t{'REQUESTED' if history else 'NOT_RUN'}\n", encoding="utf-8")
     summary = ["mode\tvalid\tinvalid\tduplicate\twrong\tdisagreement\tintent_review\tunverified\tabstain\tfaults"]
@@ -128,8 +140,10 @@ def run(args, harness):
         folder = output / mode
         folder.mkdir(mode=0o700)
         result = Results(folder, task, mode, bool(args.source))
+        visible = len(history.turns) if mode == "intent" else 0
+        delivery = [*command, str(visible)] if guided else command
         for turn in range(1, 3):
-            reply = harness.deliver(args.grease, folder, turn, args.budget, data, command)
+            reply = harness.deliver(args.grease, folder, turn, args.budget, data, delivery)
             result.grade(reply, turn)
             if turn == 2 or set(result.counts) != {"INVALID"}:
                 break
@@ -157,6 +171,8 @@ def main():
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--conversation")
     parser.add_argument("--control", action="store_true", help="add a plain prompt on the same model")
+    parser.add_argument("--guided", action="store_true",
+                        help="constrain CPU decoding to two syntactically complete selector tests")
     parser.add_argument("--budget", type=int, default=16384)
     args = parser.parse_args()
     os.umask(0o077)

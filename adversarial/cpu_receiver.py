@@ -39,7 +39,7 @@ def _snapshot(model_id):
     return folder.resolve()
 
 
-def reply(model_id, prompt):
+def reply(model_id, prompt, users=None):
     folder = _snapshot(model_id)
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     import torch
@@ -63,10 +63,14 @@ def reply(model_id, prompt):
         eos = [eos]
     if not eos:
         raise ValueError("no end-of-sequence token")
+    decoding = {}
+    if users is not None:
+        from guided import constraint
+        decoding["prefix_allowed_tokens_fn"] = constraint(tokenizer, length, eos[0], users)
     with torch.inference_mode():
         # Greedy decoding is the temperature-zero path.
         output = model.generate(**inputs, do_sample=False, num_beams=1, max_new_tokens=LIMIT,
-                                eos_token_id=eos, pad_token_id=eos[0])
+                                eos_token_id=eos, pad_token_id=eos[0], **decoding)
     answer = output[0, length:].tolist()
     if not answer or answer[-1] not in eos:
         raise ValueError("generation ended without EOS")
@@ -74,11 +78,12 @@ def reply(model_id, prompt):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("usage: cpu_receiver.py MODEL_ID")
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: cpu_receiver.py MODEL_ID [VISIBLE_USER_COUNT]")
     try:
         with redirect_stdout(sys.stderr):
-            answer = reply(sys.argv[1], sys.stdin.buffer.read().decode("utf-8"))
+            users = int(sys.argv[2]) if len(sys.argv) == 3 else None
+            answer = reply(sys.argv[1], sys.stdin.buffer.read().decode("utf-8"), users)
         sys.stdout.buffer.write(answer.encode("utf-8"))
     except (ImportError, OSError, RuntimeError, ValueError) as error:
         sys.exit(f"CPU receiver: {error}")

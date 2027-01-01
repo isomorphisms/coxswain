@@ -30,6 +30,20 @@ the local pin and byte count, loads local safetensors and decodes greedily.
 The Hyperplane receipt doesn't detect same-size corruption. Inference has
 no download step. Each CPU delivery reloads the local model.
 
+### Keep small models inside the test format
+
+Use `--guided` with either CPU model for the built-in selector. Free generation
+on a small model can spend its whole budget producing malformed rows.
+Guided decoding narrows each next token to a legal continuation. The model
+chooses two ordered input pairs, actions, winners, citations and risk categories.
+It can abstain. Every pair admits every action, including wrong answers.
+The decoder has no access to which input triggers which fault or what its
+answer should be. A valid citation can still be irrelevant.
+
+Run the same command without `--guided` in a fresh output directory for
+unconstrained replies. The guided run also narrows the row count and risk
+vocabulary, so a score difference measures the whole format change.
+
 ## Check generated tests
 
 Without an explicit source, the target is the real merge-state selector.
