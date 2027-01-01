@@ -21,6 +21,18 @@ command -v jq >/dev/null 2>&1 || {
     exit 69
 }
 
+if jq -e '.state | objects | has("defect_registration")' "$case_file" >/dev/null; then
+    if jq -e '.state | has("owner_record_snapshot")' "$case_file" >/dev/null; then
+        echo 'cockswain: work item selects both an owner snapshot and a defect registration' >&2
+        exit 65
+    fi
+    [ "$request_only" = 0 ] || exit 64
+    incident=$(jq -er '.state.defect_registration | strings' "$case_file") || {
+        echo 'cockswain: defect registration must be an incident name' >&2
+        exit 65
+    }
+    exec "$repo_dir/bin/cockswain-defect-state" "$incident" "${COCKSWAIN_DEFECT_RELEASE_FILE:?set COCKSWAIN_DEFECT_RELEASE_FILE}"
+fi
 if jq -e '.state | objects | has("owner_record_snapshot")' "$case_file" >/dev/null; then
     [ "$request_only" = 0 ] || exit 64
     exec "$repo_dir/bin/cockswain-owner-state" --supervise "$case_file"
