@@ -1,0 +1,292 @@
+#!/usr/bin/env grease
+# Verify owner inputs before writing any ledger or deriving a decision.
+set -eu -o pipefail
+proc refuse (message) {
+    echo "cockswain: $message" >&2
+    exit 65
+}
+proc digest (path) {
+    sha256sum < "$path" | cut -d ' ' -f1
+}
+proc field (file, key) {
+    awk -F '\t' -v key="$key" '$1==key {n++; v=$2} END {if(n!=1) exit 65; print v}' "$file"
+}
+assert [len(ARGV) === 2]
+var mode = ARGV[0]
+var snapshot = ARGV[0]
+var ledger = ARGV[1]
+var wanted = ''
+if (mode === '--validate') {
+    setvar snapshot = ARGV[1]
+} elif (mode === '--supervise') {
+    setvar snapshot = $(jq -er '.state.owner_record_snapshot | strings | select(length>0)' "$[ARGV[1]]")
+    setvar ledger = ENV.COCKSWAIN_OWNER_STATE_DIRECTORY
+    test -n "$ledger"
+    setvar wanted = $(jq -er '.source.collection_sha256 as $id |
+        select(.state.owner_record_collection.collection_sha256==$id) |
+        $id | strings | select(length==64)' "$[ARGV[1]]")
+}
+var collection = "$snapshot/collection.tsv"
+var cells = "$snapshot/cells.tsv"
+var attempts = "$snapshot/attempts.tsv"
+var plan = "$snapshot/owner-record.tsv"
+for path in "$collection" "$cells" "$attempts" "$plan" {
+    test -f "$path"
+    test ! -L "$path"
+}
+var collection_digest = $(digest "$collection")
+if (mode === '--supervise' and collection_digest !== wanted) {
+    refuse 'work item and owner snapshot differ'
+}
+
+awk -F '\t' '
+    NF!=2 || $2=="" || $1=="" || ($1 in m) {exit 65}
+    {m[$1]=$2}
+    END {
+        if(m["schema"]!="cockswain-owner-record-collection-v1" ||
+           m["status"]!="COMPLETE" || m["enumeration_complete"]!="yes" ||
+           m["owner"]!="isomorphisms/catfood" || m["owner_schema"]!="catfood-android-build-plan-v1" ||
+           m["owner_revision"]!~/^[0-9a-f]{40}$/ || m["owner_locator"]!~/^[A-Za-z0-9._:\/@?=+%-]+$/)
+            exit 65
+        for(k in m) if(k~/^(observed|expected)_/ && m[k]!~/^(0|[1-9][0-9]*)$/) exit 65
+        if(m["expected_pages"]+0<1 || m["expected_pages"]!=m["observed_pages"]) {
+            print "cockswain: partial owner pagination" > "/dev/stderr"; exit 65
+        }
+        if(m["expected_cells"]=="" || m["expected_attempts"]=="" ||
+           m["expected_cells"]!=m["observed_cells"] || m["expected_attempts"]!=m["observed_attempts"]) exit 65
+    }
+' "$collection"
+var owner_revision = $(field "$collection" owner_revision)
+var owner_locator = $(field "$collection" owner_locator)
+var policy_sha256 = $(field "$collection" policy_sha256)
+var profile_sha256 = $(field "$collection" profile_sha256)
+var observed_cells = $(field "$collection" observed_cells)
+var observed_attempts = $(field "$collection" observed_attempts)
+var owner_record_sha256 = $(digest "$plan")
+proc verify_snapshot {
+    test "$(digest "$collection")" = "$collection_digest"
+    test "$(digest "$plan")" = "$(field "$collection" owner_record_sha256)"
+    test "$(digest "$cells")" = "$(field "$collection" cells_sha256)"
+    test "$(digest "$attempts")" = "$(field "$collection" attempts_sha256)"
+}
+verify_snapshot
+var plan_revision = "$(field "$plan" catfood_commit)"
+if ("$plan_revision" !== "$owner_revision") { refuse 'owner ref changed across the scan' }
+test "$(field "$plan" schema)" = catfood-android-build-plan-v1
+var plan_policy = "$(field "$plan" matrix_sha256)"
+if ("$plan_policy" !== "$policy_sha256") { refuse 'matrix digest differs from owner plan' }
+var plan_profile = "$(field "$plan" labels_sha256)"
+if ("$plan_profile" !== "$profile_sha256") { refuse 'profile digest differs from owner plan' }
+printf '%s\n' "$policy_sha256" "$profile_sha256" | awk '!/^[0-9a-f]{64}$/ {exit 65}'
+var owner_source = $(field "$plan" source_sha)
+printf '%s\n' "$owner_source" | grep -Eq '^[a-f0-9]{40}$'
+var requested = $(field "$plan" requested_target)
+awk -F '\t' -v requested="$requested" '
+    $0=="target\tdevice\tabi\tobligation\tacceptance" {header++; next}
+    header {
+        if(NF!=5 || $1=="" || $2=="" || $3=="" || $4!~/^(required|blocked|incompatible)$/ ||
+           $5!="not_run" || seen[$1]++) bad=1
+    }
+    END {if(header!=1 || bad || !(requested in seen)) exit 1}
+' "$plan" || refuse 'malformed Cat Food owner plan'
+var cells_header = r'cell_id\ttarget\tsource_identity\tscope_sha256\tmaterial_sha256\tpolicy_sha256\tprofile_sha256\tacceptance_kind\tstate\tdependency_state\tevidence_kind\tevidence_locator\tevidence_source_identity\tevidence_sha256\tsuperseded_by\tsupersession_evidence_locator\tsupersession_evidence_sha256\treason\tnext_action'
+var attempts_header = r'cell_id\tattempt_id\tobservation\tsource_identity\tmaterial_sha256\tevidence_kind\tevidence_locator\tevidence_sha256\tdetail'
+var cells_columns = "$(head -1 "$cells")"
+if ("$cells_columns" !== "$(printf '%b' "$cells_header")") { refuse 'invalid owner cells header' }
+var attempt_columns = "$(head -1 "$attempts")"
+if ("$attempt_columns" !== "$(printf '%b' "$attempts_header")") { refuse 'invalid owner attempts header' }
+var actual_cells = "$(awk 'END {print NR-1}' "$cells")"
+if ("$actual_cells" !== "$observed_cells") { refuse 'omitted or extra owner cell' }
+var actual_attempts = "$(awk 'END {print NR-1}' "$attempts")"
+if ("$actual_attempts" !== "$observed_attempts") { refuse 'omitted or extra owner attempt' }
+
+awk -F '\t' -v source="$owner_source" -v material="$owner_record_sha256" \
+    -v policy="$policy_sha256" -v profile="$profile_sha256" '
+    NR==1 {next}
+    NF!=19 {bad="invalid owner cell field width"; exit}
+    $1 !~ /^[A-Za-z0-9._:@+\/-]+$/ || seen_id[$1]++ {bad="invalid or duplicate stable cell identity"; exit}
+    $2 !~ /^[A-Za-z0-9._+-]+$/ || ($9!="SUPERSEDED" && seen_target[$2]++) {bad="invalid or duplicate owner target"; exit}
+    $3!=source {bad="cell source differs from owner source"; exit}
+    $4 !~ /^[0-9a-f]{64}$/ {bad="invalid cell scope digest"; exit}
+    $5!=material || $6!=policy || $7!=profile {bad="cell material, policy or profile is stale"; exit}
+    $8 !~ /^(build|package|install|launch|runtime|physical|unsupported|conditional)$/ {bad="invalid acceptance kind"; exit}
+    $9 !~ /^(ACTIONABLE|FAILED|WAITING|HUMAN|COMPLETE|UNSUPPORTED|CONDITIONAL|SUPERSEDED)$/ {bad="invalid cell state"; exit}
+    $10 !~ /^(READY|BLOCKED|IN_FLIGHT|UNAVAILABLE|HUMAN_REQUIRED|SATISFIED|NOT_APPLICABLE)$/ {bad="invalid dependency state"; exit}
+    $11 !~ /^(-|source|build|package|install|launch|runtime|physical|policy)$/ {bad="invalid evidence kind"; exit}
+    $12=="" || $13=="" || $14=="" || $15=="" || $16=="" || $17=="" || $18=="" || $19=="" {bad="empty owner cell field"; exit}
+    ($13!="-" && $13!~ /^[0-9a-f]{40}$/) || ($14!="-" && $14!~ /^[0-9a-f]{64}$/) ||
+      ($17!="-" && $17!~ /^[0-9a-f]{64}$/) {bad="invalid cell evidence identity"; exit}
+    $9 ~ /^(ACTIONABLE|HUMAN|FAILED)$/ && ($19=="-" || $19=="null") {bad="missing next step"; exit}
+    $9=="ACTIONABLE" && $10!="READY" {bad="actionable cell lacks a ready dependency"; exit}
+    $9=="FAILED" && !($10=="READY" || $10=="BLOCKED") {bad="failed cell has invalid dependency state"; exit}
+    $9=="WAITING" && !($10=="IN_FLIGHT" || $10=="UNAVAILABLE") {bad="waiting cell lacks an unavailable dependency"; exit}
+    $9=="HUMAN" && $10!="HUMAN_REQUIRED" {bad="human cell lacks a human-only boundary"; exit}
+    $9=="COMPLETE" && ($10!="SATISFIED" || $11=="-" || $12=="-" || $13!=$3 || $14=="-") {
+        bad="complete cell lacks current source-bound evidence"; exit
+    }
+    $9=="COMPLETE" && $11!=$8 {bad="evidence kind does not satisfy acceptance kind"; exit}
+    ($9=="UNSUPPORTED" || $9=="CONDITIONAL") &&
+      ($10!="NOT_APPLICABLE" || $11!="-" || $12!="-" || $13!="-" || $14!="-" || $18=="-") {
+        bad="unsupported or conditional cell was promoted or lacks a reason"; exit
+    }
+    $9=="SUPERSEDED" && ($15=="-" || $15==$1 || $16=="-" || $17=="-") {bad="unsupported supersession"; exit}
+    $9!="SUPERSEDED" && ($15!="-" || $16!="-" || $17!="-") {bad="supersession evidence on active cell"; exit}
+    {target[$1]=$2; scope[$1]=$4; kind[$1]=$8; successor[$1]=$15}
+    END {
+        if(bad!="") {print "cockswain: " bad > "/dev/stderr"; exit 1}
+        for(id in successor) if(successor[id]!="-") {
+            next_id=successor[id]
+            if(!(next_id in scope) || target[id]!=target[next_id] ||
+               scope[id]!=scope[next_id] || kind[id]!=kind[next_id]) {
+                print "cockswain: supersession changes or omits the accepted scope" > "/dev/stderr"; exit 1
+            }
+            cursor=next_id
+            for(step=0; step<=length(successor); step++) {
+                if(cursor==id) {print "cockswain: supersession cycle" > "/dev/stderr"; exit 1}
+                if(!(cursor in successor) || successor[cursor]=="-") break
+                cursor=successor[cursor]
+            }
+        }
+    }
+' "$cells" || exit 65
+
+awk -F '\t' '$9=="COMPLETE" {print "complete",$12,$14} $9=="SUPERSEDED" {print "supersession",$16,$17}' "$cells" |
+    while read -r kind path sha {
+        printf '%s\n' "$path" | grep -Eq '^evidence/[A-Za-z0-9_+:-][A-Za-z0-9._+:-]*$'
+        if test -L "$snapshot/evidence" || test -L "$snapshot/$path" || ! test -f "$snapshot/$path" {
+            refuse "$kind cell evidence bytes are missing or stale"
+        }
+        var actual = $(digest "$snapshot/$path")
+        if (actual !== sha) {
+            refuse "$kind cell evidence bytes are missing or stale"
+        }
+    }
+awk -F '\t' -v cells="$cells" '
+    FILENAME==cells && FNR>1 {
+        known[$1]=1; source[$1]=$3; material[$1]=$5; state[$1]=$9
+        evidence_kind[$1]=$11; evidence_locator[$1]=$12; evidence[$1]=$14
+        next
+    }
+    FNR==1 {next}
+    NF!=9 {bad="invalid owner attempt field width"; exit}
+    !($1 in known) || $2 !~ /^[A-Za-z0-9._:@+\/-]+$/ || seen[$1 SUBSEP $2]++ {bad="invalid or duplicate owner attempt"; exit}
+    $3 !~ /^(PASS|FAIL|NOT_RUN|SKIPPED|INTERRUPTED|TIMEOUT)$/ {bad="invalid owner attempt observation"; exit}
+    $4 !~ /^[0-9a-f]{40}$/ || $5 !~ /^[0-9a-f]{64}$/ {bad="invalid attempt source or material identity"; exit}
+    $6 !~ /^(-|source|build|package|install|launch|runtime|physical|policy)$/ {bad="invalid attempt evidence kind"; exit}
+    $7=="" || $8=="" || $9=="" || ($8!="-" && $8!~ /^[0-9a-f]{64}$/) {bad="invalid attempt evidence"; exit}
+    {
+        count[$1]++
+        if($4==source[$1] && $5==material[$1])
+            matching_pass[$1]=($3=="PASS" && $6==evidence_kind[$1] &&
+                $7==evidence_locator[$1] && $8==evidence[$1])
+    }
+    END {
+        if(bad!="") {print "cockswain: " bad > "/dev/stderr"; exit 1}
+        for(id in known) {
+            if(count[id]<1) {print "cockswain: owner cell has no preserved attempt" > "/dev/stderr"; exit 1}
+            if(state[id]=="COMPLETE" && !matching_pass[id]) {
+                print "cockswain: complete cell lacks a matching preserved PASS attempt" > "/dev/stderr"; exit 1
+            }
+        }
+    }
+' "$cells" "$attempts" || exit 65
+
+# The projection preserves the targets and obligations of the owner plan.
+awk -F '\t' -v cells="$cells" '
+    FILENAME==cells && FNR>1 {if($9!="SUPERSEDED") {state[$2]=$9; kind[$2]=$8}; next}
+    $0=="target\tdevice\tabi\tobligation\tacceptance" {rows=1; next}
+    rows {obligation[$1]=$4}
+    END {
+        for(target in obligation) if(!(target in state)) exit 1
+        for(target in state) {
+            if(!(target in obligation)) exit 1
+            waived = state[target] ~ /^(UNSUPPORTED|CONDITIONAL)$/ ||
+                     kind[target] ~ /^(unsupported|conditional)$/
+            if(obligation[target]=="required" && waived) {
+                print "cockswain: required Cat Food target cannot be waived: " target > "/dev/stderr"
+                exit 2
+            }
+            if(obligation[target]=="blocked" &&
+               (waived || state[target]=="COMPLETE" || state[target]=="SUPERSEDED")) {
+                print "cockswain: blocked Cat Food target cannot be resolved by its projection: " target > "/dev/stderr"
+                exit 2
+            }
+            if(obligation[target]=="incompatible" &&
+               (state[target]!="UNSUPPORTED" || kind[target]!="unsupported")) {
+                print "cockswain: incompatible Cat Food target must remain unsupported: " target > "/dev/stderr"
+                exit 2
+            }
+        }
+    }
+' "$cells" "$plan" || refuse 'projected cells do not exactly cover the Cat Food owner plan'
+verify_snapshot
+if (mode === '--validate') { exit 0 }
+
+mkdir -p -- "$ledger/scans"
+mkdir -- "$ledger/.collecting" || refuse 'owner state requires reconciliation or is busy'
+var work = "$ledger/.collecting"
+trap --add EXIT { rm -rf -- "$work" }
+var attempt_ledger = "$ledger/attempt-ledger.tsv"
+var cell_ledger = "$ledger/cell-ledger.tsv"
+if test -f "$attempt_ledger" {
+    # Preserve ordering within a cell, including contradictory later observations.
+    awk -F '\t' '
+        FNR==1 {if(NR==1) header=$0; else if(header!=$0) exit 1; next}
+        NR==FNR {prior[$1,++count[$1]]=$0; next}
+        {n=++seen[$1]; if(n<=count[$1] && prior[$1,n]!=$0) exit 1}
+        END {for(id in count) if(seen[id]<count[id]) exit 1}
+    ' "$attempt_ledger" "$attempts" || refuse 'a prior owner attempt disappeared on refresh'
+}
+if test -f "$cell_ledger" {
+    awk -F '\t' '
+        NR==FNR {prior[$1]=$2 FS $4 FS $8; next}
+        $1 in prior {if(prior[$1]!=($2 FS $4 FS $8)) exit 1; delete prior[$1]}
+        END {if(length(prior)) exit 1}
+    ' "$cell_ledger" "$cells" || refuse 'a prior owner obligation disappeared or changed scope on refresh'
+}
+
+var receipt = "$ledger/scans/$collection_digest.tsv"
+cp "$attempts" "$work/attempts"
+cp "$cells" "$work/cells"
+verify_snapshot
+test "$(digest "$work/attempts")" = "$(field "$collection" attempts_sha256)"
+test "$(digest "$work/cells")" = "$(field "$collection" cells_sha256)"
+{
+    printf 'schema\tcockswain-owner-scan-receipt-v1\n'
+    printf 'collection_sha256\t%s\n' "$collection_digest"
+    printf 'owner\tisomorphisms/catfood\nowner_revision\t%s\n' "$owner_revision"
+    printf 'cell_count\t%s\nattempt_count\t%s\n' "$observed_cells" "$observed_attempts"
+} > "$work/receipt"
+mv "$work/attempts" "$attempt_ledger"
+mv "$work/cells" "$cell_ledger"
+mv "$work/receipt" "$receipt"
+
+LC_ALL=C awk -F '\t' '
+    BEGIN {best=100; action="DONE"; reason="OWNER_SCOPE_COMPLETE"; id=step=boundary="-"}
+    $9=="FAILED" {priority=10; why="OWNER_FAILURE"; choose="CONTINUE"}
+    $9=="ACTIONABLE" {priority=20; why="ACTIONABLE_OWNER_CELL"; choose="CONTINUE"}
+    $9=="WAITING" {priority=30; why="OWNER_DEPENDENCY_UNAVAILABLE"; choose="WAIT"}
+    $9=="HUMAN" {priority=40; why="OWNER_PHYSICAL_OR_AUTHORITY_BOUNDARY"; choose="HUMAN"}
+    priority && (priority<best || (priority==best && $1<id)) {
+        best=priority; reason=why; action=choose; id=$1; step=$19; boundary=$8
+    }
+    {priority=0}
+    END {
+       printf "action\t%s\nreason_code\t%s\ncell_id\t%s\nnext_action\t%s\nevidence_boundary\t%s\n",action,reason,id,step,boundary
+    }
+' "$cell_ledger" > "$work/decision"
+if (mode === '--supervise') {
+    jq -Rn --rawfile cells "$cell_ledger" '
+        [inputs | split("\t") | {key:.[0],value:.[1]}] | from_entries |
+        {action, rationale:(.reason_code + " at owner cell " + .cell_id),
+          next_prompt:(if .action=="CONTINUE" then .next_action else null end),
+          human_question:(if .action=="HUMAN" then .next_action else null end),
+          evidence_gaps:[$cells | split("\n")[1:][] | split("\t") |
+              select(length==19 and (.[8] | test("^(ACTIONABLE|FAILED|WAITING|HUMAN)$"))) |
+              .[0]+" ["+.[8]+"] "+.[7]]}
+    ' < "$work/decision"
+} else {
+    cat "$work/decision"
+    tail -n +2 "$receipt"
+    printf 'owner_locator\t%s\nscan_receipt\t%s\n' "$owner_locator" "$receipt"
+}

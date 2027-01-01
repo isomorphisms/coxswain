@@ -15,14 +15,21 @@ if [ "$#" -ne 1 ]; then
 fi
 
 case_file=$1
-model=${COCKSWAIN_MODEL:?set COCKSWAIN_MODEL}
-base_url=${COCKSWAIN_BASE_URL:-http://127.0.0.1:8000/v1}
-send_reasoning=${COCKSWAIN_SEND_REASONING_EFFORT:-0}
 
 command -v jq >/dev/null 2>&1 || {
     printf 'cockswain: jq is required\n' >&2
     exit 69
 }
+
+if jq -e '.state | objects | has("owner_record_snapshot")' "$case_file" >/dev/null; then
+    [ "$request_only" = 0 ] || exit 64
+    exec "$repo_dir/bin/cockswain-owner-state" --supervise "$case_file"
+fi
+
+model=${COCKSWAIN_MODEL:?set COCKSWAIN_MODEL}
+base_url=${COCKSWAIN_BASE_URL:-http://127.0.0.1:8000/v1}
+send_reasoning=${COCKSWAIN_SEND_REASONING_EFFORT:-0}
+
 command -v curl >/dev/null 2>&1 || {
     printf 'cockswain: curl is required\n' >&2
     exit 69

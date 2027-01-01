@@ -1,0 +1,321 @@
+#!/usr/bin/env grease
+# Exercise the real controller. Only Cat Food's plan is real. All attempts
+# and receipts below are artificial.
+set -eu -o pipefail
+var root = $(realpath "$(dirname "$0")/..")
+var tmp = $(mktemp -d)
+trap --add EXIT { rm -rf -- "$tmp" }
+var plan = "$root/tests/owner-records/catfood-plan.tsv"
+var controller = "$root/bin/cockswain-owner-state"
+var collector = "$root/bin/cockswain-owner-collect"
+var supervise = "$root/bin/cockswain-supervise"
+
+var owner_revision = 'b387f90d3973aae39ba19d370a830da627299ab1'
+var source_identity = '873d03e86ec2e4a9236bb2d253fee3c8fde83b6c'
+var policy_sha256 = '97bb5fc4a79eb34e53a53fb7a10e6ccd99feef3143345da2c5ffa18e7f3aa431'
+var profile_sha256 = '9f7e65468378bd383bd26c34b589560880909797c0854e22756c1132c3102281'
+var phone_scope = '1111111111111111111111111111111111111111111111111111111111111111'
+var c67_scope = '2222222222222222222222222222222222222222222222222222222222222222'
+var c67_evidence = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+var cells_header = r'cell_id\ttarget\tsource_identity\tscope_sha256\tmaterial_sha256\tpolicy_sha256\tprofile_sha256\tacceptance_kind\tstate\tdependency_state\tevidence_kind\tevidence_locator\tevidence_source_identity\tevidence_sha256\tsuperseded_by\tsupersession_evidence_locator\tsupersession_evidence_sha256\treason\tnext_action'
+var attempts_header = r'cell_id\tattempt_id\tobservation\tsource_identity\tmaterial_sha256\tevidence_kind\tevidence_locator\tevidence_sha256\tdetail'
+
+proc sha (file) {
+    sha256sum < "$file" | cut -d ' ' -f1
+}
+proc seal_collection (directory, expected_pages='1', observed_pages='1', expected_cells='2', observed_cells='2', expected_attempts='2', observed_attempts='2') {
+    var material = $(sha "$directory/owner-record.tsv")
+    var cells_sha = $(sha "$directory/cells.tsv")
+    var attempts_sha = $(sha "$directory/attempts.tsv")
+    {
+        printf 'schema\tcockswain-owner-record-collection-v1\n'
+        printf 'status\tCOMPLETE\n'
+        printf 'enumeration_complete\tyes\n'
+        printf 'owner\tisomorphisms/catfood\n'
+        printf 'owner_schema\tcatfood-android-build-plan-v1\n'
+        printf 'owner_revision\t%s\n' "$owner_revision"
+        printf 'owner_locator\thttps://github.com/isomorphisms/catfood/blob/%s/android/plan-build.sh\n' "$owner_revision"
+        printf 'expected_pages\t%s\n' "$expected_pages"
+        printf 'observed_pages\t%s\n' "$observed_pages"
+        printf 'expected_cells\t%s\n' "$expected_cells"
+        printf 'observed_cells\t%s\n' "$observed_cells"
+        printf 'expected_attempts\t%s\n' "$expected_attempts"
+        printf 'observed_attempts\t%s\n' "$observed_attempts"
+        printf 'owner_record_sha256\t%s\n' "$material"
+        printf 'cells_sha256\t%s\n' "$cells_sha"
+        printf 'attempts_sha256\t%s\n' "$attempts_sha"
+        printf 'policy_sha256\t%s\n' "$policy_sha256"
+        printf 'profile_sha256\t%s\n' "$profile_sha256"
+    } > "$directory/collection.tsv"
+}
+
+proc add_cell (directory, target, scope, kind, state, dependency, step) {
+    var material = $(sha "$directory/owner-record.tsv")
+    var observation = 'NOT_RUN'
+    var receipt = '-'
+    var receipt_hash = '-'
+    var evidence_kind = '-'
+    var evidence_source = '-'
+    var reason = '-'
+    var acceptance = kind
+    var next_action = step
+    if (state === 'COMPLETE') {
+        setvar observation = 'PASS'
+        setvar receipt = "evidence/$target-$kind.tsv"
+        mkdir -p "$directory/evidence"
+        printf 'Synthetic %s %s\n' "$target" "$kind" > "$directory/$receipt"
+        setvar receipt_hash = $(sha "$directory/$receipt")
+        setvar evidence_kind = kind
+        setvar evidence_source = source_identity
+        setvar reason = 'complete'
+        setvar next_action = '-'
+    } elif (state === 'UNSUPPORTED' or state === 'CONDITIONAL') {
+        setvar observation = 'SKIPPED'
+        setvar acceptance = 'unsupported'
+        setvar reason = 'owner-declared-incompatible'
+        setvar next_action = '-'
+        if (state === 'CONDITIONAL') {
+            setvar acceptance = 'conditional'
+            setvar reason = 'condition-does-not-apply'
+        }
+    } elif (state === 'WAITING') {
+        setvar next_action = 'wait-for-owner-dependency'
+    }
+    printf 'wegert-%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t-\t-\t-\t%s\t%s\n' \
+        "$target" "$target" "$source_identity" "$scope" "$material" "$policy_sha256" "$profile_sha256" \
+        "$acceptance" "$state" "$dependency" "$evidence_kind" "$receipt" "$evidence_source" \
+        "$receipt_hash" "$reason" "$next_action" >> "$directory/cells.tsv"
+    printf 'wegert-%s\t%s-1\t%s\t%s\t%s\t%s\t%s\t%s\t%s-attempt\n' \
+        "$target" "$target" "$observation" "$source_identity" "$material" "$evidence_kind" \
+        "$receipt" "$receipt_hash" "$target" >> "$directory/attempts.tsv"
+}
+
+proc new_case (directory, first, first_dep, second, second_dep, fixture=plan) {
+    mkdir -p "$directory"
+    cp "$fixture" "$directory/owner-record.tsv"
+    printf '%b\n' "$cells_header" > "$directory/cells.tsv"
+    printf '%b\n' "$attempts_header" > "$directory/attempts.tsv"
+    add_cell "$directory" phone "$phone_scope" build "$first" "$first_dep" build-phone
+    add_cell "$directory" c67 "$c67_scope" physical "$second" "$second_dep" run-c67-physical
+    seal_collection "$directory"
+}
+
+proc reject_case (name, expected, directory) {
+    try { "$controller" --validate "$directory" > "$tmp/$name.out" 2> "$tmp/$name.err" }
+    assert [_error.code !== 0]
+    grep -F "$expected" "$tmp/$name.err" >/dev/null
+}
+
+proc decide (name, expected) {
+    var item = $("$collector" "$tmp/$name" "$tmp/$name-snapshot")
+    env COCKSWAIN_OWNER_STATE_DIRECTORY="$tmp/$name-state" "$supervise" "$item" > "$tmp/$name-decision.json"
+    jq -e --arg action "$expected" '.action==$action' "$tmp/$name-decision.json" >/dev/null
+}
+
+new_case "$tmp/mixed" ACTIONABLE READY HUMAN HUMAN_REQUIRED
+decide mixed CONTINUE
+var work_item = "$tmp/mixed-snapshot/work-item.json"
+jq -e '.state.owner_obligations | length == 2' "$work_item" >/dev/null
+jq -e '.state.owner_attempts | length == 2' "$work_item" >/dev/null
+jq -e '.state.owner_obligations[] | has("source_identity") and has("evidence_sha256") and has("dependency_state")' \
+    "$work_item" >/dev/null
+jq -e '.next_prompt=="build-phone" and .human_question==null and (.evidence_gaps|length)==2' \
+    "$tmp/mixed-decision.json" >/dev/null
+env COCKSWAIN_OWNER_STATE_DIRECTORY="$tmp/mixed-state" "$supervise" "$work_item" > "$tmp/replay.json"
+cmp "$tmp/mixed-decision.json" "$tmp/replay.json"
+test "$(find "$tmp/mixed-state/scans" -type f | wc -l)" -eq 1
+test "$(wc -l < "$tmp/mixed-state/cell-ledger.tsv")" -eq 3
+new_case "$tmp/wait" COMPLETE SATISFIED WAITING UNAVAILABLE
+decide wait WAIT
+new_case "$tmp/human" COMPLETE SATISFIED HUMAN HUMAN_REQUIRED
+decide human HUMAN
+new_case "$tmp/all-required" COMPLETE SATISFIED COMPLETE SATISFIED
+decide all-required DONE
+
+# A valid completed snapshot cannot be substituted for unfinished work.
+jq --arg other "$tmp/all-required-snapshot" '.state.owner_record_snapshot=$other' "$work_item" > "$tmp/swap.json"
+try { env COCKSWAIN_OWNER_STATE_DIRECTORY="$tmp/swap-state" "$supervise" "$tmp/swap.json" 2> "$tmp/swap.err" }
+assert [_error.code !== 0]
+grep -Fq 'work item and owner snapshot differ' "$tmp/swap.err"
+test ! -e "$tmp/swap-state"
+
+new_case "$tmp/required-as-unsupported" COMPLETE SATISFIED UNSUPPORTED NOT_APPLICABLE
+reject_case required-as-unsupported 'required Cat Food target cannot be waived' "$tmp/required-as-unsupported"
+
+new_case "$tmp/required-as-conditional" COMPLETE SATISFIED CONDITIONAL NOT_APPLICABLE
+reject_case required-as-conditional 'required Cat Food target cannot be waived' "$tmp/required-as-conditional"
+
+sed 's/^c67\(.*\)required/c67\1incompatible/' \
+    "$root/tests/owner-records/catfood-plan.tsv" > "$tmp/incompatible-plan.tsv"
+new_case "$tmp/done" COMPLETE SATISFIED UNSUPPORTED NOT_APPLICABLE "$tmp/incompatible-plan.tsv"
+decide done DONE
+grep -Fq 'owner-declared-incompatible' "$tmp/done-snapshot/cells.tsv"
+
+# A blocked target remains actionable until its owner resolves compatibility.
+sed 's/^c67\(.*\)required/c67\1blocked/' \
+    "$root/tests/owner-records/catfood-plan.tsv" > "$tmp/blocked-plan.tsv"
+new_case "$tmp/blocked" COMPLETE SATISFIED ACTIONABLE READY "$tmp/blocked-plan.tsv"
+decide blocked CONTINUE
+new_case "$tmp/blocked-as-complete" COMPLETE SATISFIED COMPLETE SATISFIED "$tmp/blocked-plan.tsv"
+reject_case blocked-as-complete 'blocked Cat Food target cannot be resolved by its projection' "$tmp/blocked-as-complete"
+
+new_case "$tmp/incompatible-as-complete" COMPLETE SATISFIED COMPLETE SATISFIED "$tmp/incompatible-plan.tsv"
+reject_case incompatible-as-complete 'incompatible Cat Food target must remain unsupported' "$tmp/incompatible-as-complete"
+
+# Claimed equal scope and refreshable bytes cannot supersede a different device.
+new_case "$tmp/superseded" COMPLETE SATISFIED COMPLETE SATISFIED
+mkdir -p "$tmp/superseded/evidence"
+printf '%s\n' 'same-scope owner supersession evidence' > "$tmp/superseded/evidence/supersession.tsv"
+var supersession_sha = $(sha256sum "$tmp/superseded/evidence/supersession.tsv" | awk '{print $1}')
+awk -F '\t' -v OFS='\t' -v scope="$phone_scope" -v supersession="$supersession_sha" '
+    NR==2 {
+        $9="SUPERSEDED"; $10="SATISFIED"; $11="-"; $12="-"; $13="-"; $14="-"
+        $15="wegert-c67"; $16="evidence/supersession.tsv"; $17=supersession
+        $18="evidenced-same-scope-successor"; $19="-"
+    }
+    NR==3 {$4=scope; $8="build"; $11="build"}
+    {print}
+' "$tmp/superseded/cells.tsv" > "$tmp/superseded/cells.new"
+mv "$tmp/superseded/cells.new" "$tmp/superseded/cells.tsv"
+awk -F '\t' -v OFS='\t' 'NR==3 {$6="build"} {print}' \
+    "$tmp/superseded/attempts.tsv" > "$tmp/superseded/attempts.new"
+mv "$tmp/superseded/attempts.new" "$tmp/superseded/attempts.tsv"
+seal_collection "$tmp/superseded"
+reject_case superseded 'supersession changes or omits the accepted scope' "$tmp/superseded"
+
+# Both rows describe the same observed build, but the outstanding obligation
+# requires physical execution. Matching a PASS attempt must preserve its kind.
+new_case "$tmp/build-for-physical" COMPLETE SATISFIED COMPLETE SATISFIED
+awk -F '\t' -v OFS='\t' 'NR==2 {$8="physical"} {print}' \
+    "$tmp/build-for-physical/cells.tsv" > "$tmp/build-for-physical/cells.new"
+mv "$tmp/build-for-physical/cells.new" "$tmp/build-for-physical/cells.tsv"
+seal_collection "$tmp/build-for-physical"
+reject_case build-for-physical 'evidence kind does not satisfy acceptance kind' "$tmp/build-for-physical"
+
+# Omitted cells, incomplete pagination, ref movement and stale evidence cannot
+# collapse the declared denominator into DONE.
+mkdir "$tmp/empty-plan"
+awk -F '\t' '{print} $1=="target" {exit}' "$root/tests/owner-records/catfood-plan.tsv" > "$tmp/empty-plan/owner-record.tsv"
+printf '%b\n' "$cells_header" > "$tmp/empty-plan/cells.tsv"
+printf '%b\n' "$attempts_header" > "$tmp/empty-plan/attempts.tsv"
+seal_collection "$tmp/empty-plan" 1 1 0 0 0 0
+reject_case empty-plan 'malformed Cat Food owner plan' "$tmp/empty-plan"
+
+cp "$root/tests/owner-records/catfood-plan.tsv" "$tmp/truncated-row.tsv"
+printf 'incomplete-target\tdevice\t\n' >> "$tmp/truncated-row.tsv"
+new_case "$tmp/truncated-row" COMPLETE SATISFIED COMPLETE SATISFIED "$tmp/truncated-row.tsv"
+reject_case truncated-row 'malformed Cat Food owner plan' "$tmp/truncated-row"
+
+cp -R "$tmp/done" "$tmp/omitted"
+sed -n '1,2p' "$tmp/omitted/cells.tsv" > "$tmp/omitted/cells.new"
+mv "$tmp/omitted/cells.new" "$tmp/omitted/cells.tsv"
+seal_collection "$tmp/omitted"
+reject_case omitted 'omitted or extra owner cell' "$tmp/omitted"
+
+cp -R "$tmp/done" "$tmp/partial"
+seal_collection "$tmp/partial" 2 1
+reject_case partial 'partial owner pagination' "$tmp/partial"
+
+cp -R "$tmp/done" "$tmp/moved-ref"
+sed 's/^catfood_commit\t.*/catfood_commit\t0000000000000000000000000000000000000000/' \
+    "$tmp/moved-ref/owner-record.tsv" > "$tmp/moved-ref/owner-record.new"
+mv "$tmp/moved-ref/owner-record.new" "$tmp/moved-ref/owner-record.tsv"
+seal_collection "$tmp/moved-ref"
+reject_case moved-ref 'owner ref changed across the scan' "$tmp/moved-ref"
+
+cp -R "$tmp/done" "$tmp/wrong-source"
+awk -F '\t' -v OFS='\t' 'NR==2 {$13="0000000000000000000000000000000000000000"} {print}' \
+    "$tmp/wrong-source/cells.tsv" > "$tmp/wrong-source/cells.new"
+mv "$tmp/wrong-source/cells.new" "$tmp/wrong-source/cells.tsv"
+seal_collection "$tmp/wrong-source"
+reject_case wrong-source 'complete cell lacks current source-bound evidence' "$tmp/wrong-source"
+
+cp -R "$tmp/done" "$tmp/stale-evidence"
+printf '%s\n' changed >> "$tmp/stale-evidence/evidence/phone-build.tsv"
+reject_case stale-evidence 'complete cell evidence bytes are missing or stale' "$tmp/stale-evidence"
+
+cp -R "$tmp/done" "$tmp/symlink-evidence"
+mv "$tmp/symlink-evidence/evidence/phone-build.tsv" "$tmp/symlink-evidence/outside-evidence.tsv"
+ln -s ../outside-evidence.tsv "$tmp/symlink-evidence/evidence/phone-build.tsv"
+reject_case symlink-evidence 'complete cell evidence bytes are missing or stale' "$tmp/symlink-evidence"
+
+cp -R "$tmp/done" "$tmp/unsupported-pass"
+awk -F '\t' -v OFS='\t' -v source="$source_identity" -v digest="$c67_evidence" '
+    NR==3 {$11="physical"; $12="evidence/forged"; $13=source; $14=digest} {print}
+' "$tmp/unsupported-pass/cells.tsv" > "$tmp/unsupported-pass/cells.new"
+mv "$tmp/unsupported-pass/cells.new" "$tmp/unsupported-pass/cells.tsv"
+seal_collection "$tmp/unsupported-pass"
+reject_case unsupported-pass 'unsupported or conditional cell was promoted' "$tmp/unsupported-pass"
+
+cp -R "$tmp/mixed" "$tmp/bad-supersession"
+awk -F '\t' -v OFS='\t' 'NR==2 {$9="SUPERSEDED"; $10="SATISFIED"; $15="wegert-c67"; $16="-"; $17="-"} {print}' \
+    "$tmp/bad-supersession/cells.tsv" > "$tmp/bad-supersession/cells.new"
+mv "$tmp/bad-supersession/cells.new" "$tmp/bad-supersession/cells.tsv"
+seal_collection "$tmp/bad-supersession"
+reject_case bad-supersession 'unsupported supersession' "$tmp/bad-supersession"
+
+# One live successor for the same target and scope may discharge an older
+# obligation without changing the number of target devices in Cat Food.
+cp -R "$tmp/all-required" "$tmp/same"
+cp "$tmp/superseded/evidence/supersession.tsv" "$tmp/same/evidence/"
+awk -F '\t' -v OFS='\t' 'NR==2 {$1="old-phone"; $15="wegert-phone"; print}' \
+    "$tmp/superseded/cells.tsv" >> "$tmp/same/cells.tsv"
+awk -F '\t' -v OFS='\t' 'NR==2 {$1="old-phone"; print}' \
+    "$tmp/all-required/attempts.tsv" >> "$tmp/same/attempts.tsv"
+seal_collection "$tmp/same" 1 1 3 3 3 3
+decide same DONE
+
+# Resealing a stale policy in both the projection and the collection cannot
+# overrule the policy identified by the actual plan.
+for digest in "$policy_sha256" "$profile_sha256" {
+    cp -R "$tmp/all-required" "$tmp/changed-$digest"
+    var changed = "$tmp/changed-$digest"
+    sed -i "s/$digest/$phone_scope/g" "$changed/cells.tsv"
+    seal_collection "$changed"
+    sed -i "s/$digest/$phone_scope/g" "$changed/collection.tsv"
+    reject_case stale 'digest differs from owner plan' "$changed"
+}
+
+# A new failure after a pass blocks completion. A new matching pass restores it.
+cp -R "$tmp/all-required" "$tmp/later"
+awk -F '\t' -v OFS='\t' 'NR==3 {$2="c67-2"; $3="FAIL"; print}' \
+    "$tmp/all-required/attempts.tsv" >> "$tmp/later/attempts.tsv"
+seal_collection "$tmp/later" 1 1 2 2 3 3
+reject_case later 'matching preserved PASS' "$tmp/later"
+awk -F '\t' -v OFS='\t' 'NR==3 {$2="c67-3"; print}' \
+    "$tmp/all-required/attempts.tsv" >> "$tmp/later/attempts.tsv"
+seal_collection "$tmp/later" 1 1 2 2 4 4
+decide later DONE
+
+new_case "$tmp/midscan" ACTIONABLE READY HUMAN HUMAN_REQUIRED
+var hook = "$tmp/change-owner-record"
+printf '%s\n' '#!/usr/bin/env grease' 'echo changed >> "$[ARGV[0]]/owner-record.tsv"' > "$hook"
+chmod 0755 "$hook"
+try {
+    env COCKSWAIN_OWNER_TESTING=1 COCKSWAIN_OWNER_TEST_AFTER_COPY_CMD="$hook" \
+        "$collector" "$tmp/midscan" "$tmp/midscan-snapshot" > "$tmp/midscan.out" 2> "$tmp/midscan.err"
+}
+assert [_error.code !== 0]
+grep -F 'owner record changed during collection' "$tmp/midscan.err" >/dev/null
+
+# A failed attempt remains in the persistent run history. A later refresh may
+# add another attempt, but it cannot erase the failure row.
+new_case "$tmp/history-a" ACTIONABLE READY HUMAN HUMAN_REQUIRED
+
+awk -F '\t' -v OFS='\t' 'NR==2 {$3="FAIL"; $6="build"; $7="https://example.invalid/failure"; $8="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"} {print}' \
+    "$tmp/history-a/attempts.tsv" > "$tmp/history-a/attempts.new"
+mv "$tmp/history-a/attempts.new" "$tmp/history-a/attempts.tsv"
+seal_collection "$tmp/history-a"
+"$root/bin/cockswain-owner-state" "$tmp/history-a" "$tmp/history-state" >/dev/null
+cp -R "$tmp/history-a" "$tmp/history-b"
+awk -F '\t' -v OFS='\t' 'NR==2 {$3="NOT_RUN"; $6="-"; $7="-"; $8="-"} {print}' \
+    "$tmp/history-b/attempts.tsv" > "$tmp/history-b/attempts.new"
+mv "$tmp/history-b/attempts.new" "$tmp/history-b/attempts.tsv"
+seal_collection "$tmp/history-b"
+try {
+    "$controller" "$tmp/history-b" "$tmp/history-state" > "$tmp/history.out" 2> "$tmp/history.err"
+}
+assert [_error.code !== 0]
+grep -F 'prior owner attempt disappeared' "$tmp/history.err" >/dev/null
+
+printf '%s\n' 'Cockswain owner-record collection and reconciliation: PASS'

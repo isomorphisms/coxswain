@@ -1,0 +1,77 @@
+#!/usr/bin/env grease
+# Stage exactly the validated projection and the evidence it names.
+set -eu -o pipefail
+assert [len(ARGV) === 2]
+var source_dir = $(realpath -- "$[ARGV[0]]")
+var dest = $(realpath -m -- "$[ARGV[1]]")
+var controller = "$(dirname -- "$0")/cockswain-owner-state"
+if test -e "$dest" { echo 'snapshot destination already exists' >&2; exit 73 }
+"$controller" --validate "$source_dir"
+mkdir -p -- "$(dirname -- "$dest")"
+var stage = $(mktemp -d "$dest.XXXXXXXX")
+trap --add EXIT { rm -rf -- "$stage" }
+mkdir "$stage/evidence"
+
+proc manifest (folder) {
+    for name in collection.tsv cells.tsv attempts.tsv owner-record.tsv {
+        sha256sum "$folder/$name"
+    }
+    awk -F '\t' 'NR>1 && $9=="COMPLETE" {print $12} NR>1 && $9=="SUPERSEDED" {print $16}' "$folder/cells.tsv" |
+        LC_ALL=C sort -u | while read -r name {
+            printf '%s\n' "$name" | grep -Eq '^evidence/[A-Za-z0-9._+:-]+$'
+            sha256sum "$folder/$name"
+        }
+}
+manifest "$source_dir" > "$stage/before"
+for name in collection.tsv cells.tsv attempts.tsv owner-record.tsv {
+    cp -- "$source_dir/$name" "$stage/$name"
+}
+awk -F '\t' 'NR>1 && $9=="COMPLETE" {print $12} NR>1 && $9=="SUPERSEDED" {print $16}' "$stage/cells.tsv" |
+    LC_ALL=C sort -u | while read -r name {
+        printf '%s\n' "$name" | grep -Eq '^evidence/[A-Za-z0-9._+:-]+$'
+        cp -- "$source_dir/$name" "$stage/$name"
+    }
+
+if printenv COCKSWAIN_OWNER_TEST_AFTER_COPY_CMD > /dev/null {
+    test "$[ENV.COCKSWAIN_OWNER_TESTING]" = 1
+    "$[ENV.COCKSWAIN_OWNER_TEST_AFTER_COPY_CMD]" "$source_dir"
+}
+manifest "$source_dir" > "$stage/after"
+if ! cmp -s "$stage/before" "$stage/after" {
+    echo 'cockswain: owner record changed during collection' >&2
+    exit 65
+}
+rm "$stage/before" "$stage/after"
+"$controller" --validate "$stage"
+
+var hash = $(sha256sum < "$stage/collection.tsv" | cut -d ' ' -f1)
+jq -n --arg snapshot "$dest" --arg digest "$hash" \
+    --rawfile metadata "$stage/collection.tsv" --rawfile cells "$stage/cells.tsv" \
+    --rawfile attempts "$stage/attempts.tsv" '
+    def rows: split("\n") | map(select(length>0) | split("\t"));
+    def objects: rows as $r | $r[0] as $keys |
+      [$r[1:][] as $row | reduce range(0; $keys|length) as $i
+        ({}; .[$keys[$i]]=$row[$i])];
+    ($metadata | rows | map({key:.[0],value:.[1]}) | from_entries) as $m |
+    ($m | {owner, owner_revision, owner_locator, collection_sha256:$digest}) as $source |
+    {
+      goal: "Advance every incomplete authoritative owner obligation without erasing evidence boundaries.",
+      source: $source,
+      state: {
+        owner_record_snapshot: $snapshot,
+        owner_record_collection: ($source + ($m | {owner_record_sha256, policy_sha256,
+          profile_sha256, enumeration_complete:true, cell_count:(.observed_cells|tonumber),
+          attempt_count:(.observed_attempts|tonumber)})),
+        owner_obligations: ($cells | objects),
+        owner_attempts: ($attempts | objects)
+      },
+      unresolved: [],
+      done_when: ["A fresh complete owner enumeration contains no actionable, failed, waiting, or human-only cell."],
+      chat_history: []
+    }' > "$stage/work-item.json"
+{
+    printf 'schema\tcockswain-owner-collection-receipt-v1\ncollection_sha256\t%s\n' "$hash"
+    awk -F '\t' '$1 ~ /^(owner|owner_revision|cells_sha256|attempts_sha256|owner_record_sha256)$/' "$stage/collection.tsv"
+} > "$stage/receipt.tsv"
+mv -T -- "$stage" "$dest"
+echo "$dest/work-item.json"
