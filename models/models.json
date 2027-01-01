@@ -2,6 +2,7 @@
   "models": [
     {
       "id": "openai/gpt-oss-20b",
+      "local_key": "gpt-oss-20b",
       "license": "Apache-2.0",
       "reasoning": "explicit-high",
       "send_reasoning_effort": true,
@@ -9,6 +10,7 @@
     },
     {
       "id": "Qwen/Qwen3-4B-Instruct-2507",
+      "local_key": "qwen3-4b-instruct-2507",
       "license": "Apache-2.0",
       "reasoning": "deepest-available-by-prompt",
       "send_reasoning_effort": false,
@@ -27,6 +29,15 @@
       "reasoning": "reasoning-model-deepest-available",
       "send_reasoning_effort": false,
       "role": "reasoning-specialized comparison"
+    }
+  ],
+  "merge_workers": [
+    {
+      "id": "ModelTrainingProject/merge-decision-model",
+      "local_key": "merge-decision-4b",
+      "base_model": "Qwen/Qwen3-4B",
+      "license": "Apache-2.0",
+      "role": "Java conflict suggestions only"
     }
   ]
 }

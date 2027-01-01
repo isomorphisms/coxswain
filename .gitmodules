@@ -2,3 +2,19 @@
 	path = vendor/openai-api/upstream
 	url = https://github.com/openai/openai-openapi.git
 	branch = main
+[submodule "models/sources/qwen3-4b-instruct-2507"]
+	path = models/sources/qwen3-4b-instruct-2507
+	url = https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507
+	update = none
+[submodule "models/sources/gpt-oss-20b"]
+	path = models/sources/gpt-oss-20b
+	url = https://huggingface.co/openai/gpt-oss-20b
+	update = none
+[submodule "models/sources/qwen3-4b"]
+	path = models/sources/qwen3-4b
+	url = https://huggingface.co/Qwen/Qwen3-4B
+	update = none
+[submodule "models/sources/merge-decision-4b"]
+	path = models/sources/merge-decision-4b
+	url = https://huggingface.co/ModelTrainingProject/merge-decision-model
+	update = none
