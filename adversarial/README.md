@@ -86,3 +86,27 @@ ambiguous or oversized conversation stops before delivery. Increase
 `--budget` (default 16384 UTF-8 bytes per prompt) only when the model context
 can fit it. A completed run reports measurements even when the model wrote
 zero useful tests. A missing summary indicates an incomplete run.
+
+## Two tests found by the guided CPU authors
+
+[Replay the two verified logic cases](model-witnesses.tsv) with
+`python3 -B /work/coxswain/adversarial/replay.py /work/coxswain/adversarial/model-witnesses.tsv`.
+These cases came from the guided CPU run on the selector at
+[48e3cb8](https://github.com/isomorphisms/coxswain/tree/48e3cb8487c90c2e975088e9ffac3396b1e53ced/adversarial).
+The file contains only the three public input and expectation fields, in
+author order. The ordinary test suite replays both without loading weights.
+
+| Author | Generated challenge | Fault detected |
+| --- | --- | --- |
+| Qwen3-0.6B | Conflict before a physical blocker | The decision stays CONTINUE but the next action comes from the physical row. |
+| OLMo-2-0425-1B-Instruct | Ready and blocked in one table | The selector accepts inconsistent rows. |
+
+Each author submitted two tests on the logic pass. One from each passed
+the independent check. The Qwen input was also present in its plain pass,
+where the model predicted the wrong winner. OLMo found the same witness on
+both passes. Repeating a control gives no additional unique witness.
+
+Neither author exercised the requested pair of inputs in the separate
+fictional correction trial. A real user reference alone cannot demonstrate
+intent coverage. These two tests establish sensitivity to controlled changes
+and say nothing about whether either model follows changed instructions.
