@@ -71,6 +71,7 @@ export function inventory({ profiles, unattributed, reviews = [] }, read_page, t
   });
   assert(!checks.size, 'Review orphan checks for ' + [...checks.keys()].join(', '));
   const status = new Map(reviews.map(r => [r.document, r.status]));
+  assert.equal(status.size, reviews.length, 'Duplicate instructor review');
   const documents = unattributed.map(c => {
     assert(nonempty(c.id), 'Missing uncredited document ID');
     return { id: c.id, status: status.get(c.id) ?? 'unreviewed' };

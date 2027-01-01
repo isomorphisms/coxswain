@@ -65,6 +65,16 @@ test('uncertain instructor credit stays separate from the teacher population', (
   assert.match(report('general').rationale, /1 general/);
 });
 
+test('a duplicate general review cannot silently retire a pending instructor lead', () => {
+  const profiles = [work('ada')];
+  const tsv = table(receipt(scan(profiles).teachers[0]));
+  for (const order of [['lead', 'general'], ['general', 'lead']]) {
+    assert.throws(() => inventory({ profiles, unattributed: [{ id: 'doc' }],
+      reviews: order.map(status => ({ document: 'doc', status })) }, page, tsv),
+    /Duplicate instructor review/);
+  }
+});
+
 test('malformed or orphan checks and bad catalog inputs fail closed', () => {
   const ada = work('ada');
   const row = receipt(scan([ada]).teachers[0]);
