@@ -1,0 +1,40 @@
+name: Check upstream merge model snapshots
+on:
+  # Only opening a PR that changes pins, never a regular checkout, push or rerun of the harness.
+  pull_request:
+    types: [opened]
+    paths: ['models/merge-files.tsv']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [qwen3-4b-instruct-2507, gpt-oss-20b, merge-decision-4b]
+    env:
+      MODEL: ${{ matrix.model }}
+      HEAD_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.HEAD_REVISION }}
+          persist-credentials: false
+      - name: Download and validate the pinned files once
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_REVISION"
+          export FLEXIBLE_PIPES_MODEL_CACHE="$RUNNER_TEMP/snapshots"
+          python3 models/merge_models.py list
+          python3 models/merge_models.py fetch "$MODEL"
+      - name: Reuse the snapshot from a different directory with no network and rehash every file
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" \
+            env FLEXIBLE_PIPES_MODEL_CACHE="$RUNNER_TEMP/snapshots" python3 "$GITHUB_WORKSPACE/models/merge_models.py" fetch "$MODEL"
+          sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" \
+            env FLEXIBLE_PIPES_MODEL_CACHE="$RUNNER_TEMP/snapshots" python3 "$GITHUB_WORKSPACE/models/merge_models.py" verify "$MODEL"

@@ -4,6 +4,11 @@ Cockswain consumes immutable snapshots of work owned elsewhere. It does not
 move Cat Food cells, application policy, evidence, or attempt history into a
 second canonical matrix.
 
+Use the maintained `grease` executable on PATH. The harness builds the
+Linux D package from Grease revision `6393511d2326c68ecb376ecab69b603f5fee971e`
+and its recorded Oils source. Run `grease tests/test-owner-records.grease`
+to exercise the controller with the retained plan and synthetic attempts.
+
 `bin/cockswain-owner-collect OWNER_RECORD_DIRECTORY SNAPSHOT_DIRECTORY`
 validates and snapshots four files:
 
@@ -36,6 +41,16 @@ The state directory retains the latest complete cell set and full attempt
 history. A refresh may add attempts and obligations. It cannot omit a prior
 cell or attempt, so interruption and retry do not erase a failure. Replaying
 equal bytes reuses the same scan receipt and obligation identities.
+
+Attempts within each cell are chronological and append-only. A later
+failed or unfinished attempt on the same source and material invalidates
+an earlier pass until the matching evidence is observed again. An active
+target has one current cell. Prior cells may remain in the projection when
+they point to a same-target successor with the same scope and acceptance
+kind. Both current and superseded cells count toward the collection totals.
+The policy and profile digests must match the plan's matrix and label hashes.
+The supervisor checks the work item's collection digest before updating
+the ledger. A busy or interrupted state directory fails closed.
 
 Complete evidence must match the current source, material and acceptance kind.
 A build receipt can complete a build cell. A physical cell requires a
