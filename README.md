@@ -140,6 +140,19 @@ while an intentional evaluation draft is not churned as repair work.
 
 ## Candidate models
 
+[Download once and run from the shared model cache](models/merge-models.md).
+The two local chat candidates are GPT-OSS-20B and Qwen3-4B-Instruct-2507.
+Merge Decision 4B is a separate Java conflict worker with its own Qwen3-4B
+base. It stays outside the four-action supervisor matrix.
+
+Start one local server with the cache's `serve` command. The existing
+`bin/cockswain-supervise` client accepts the full model ID as
+`COCKSWAIN_MODEL` at its default loopback endpoint. For GPT-OSS use
+`COCKSWAIN_SEND_REASONING_EFFORT=1`. The [snapshot workflow](.github/workflows/merge-model-downloads.yml)
+checks the real downloads when a PR introducing new pins opens or when
+explicitly dispatched. Its temporary runner disks expire. Normal harness
+checks use small fixtures and never request these weights.
+
 The initial matrix in `models/models.json` is:
 
 - `openai/gpt-oss-20b`
