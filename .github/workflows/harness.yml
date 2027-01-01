@@ -19,6 +19,8 @@ jobs:
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Check Blackball teacher coverage and review decisions
+        run: node --test tests/blackball-teachers.test.mjs
       - name: Verify model pins and offline cache reuse with tiny fixtures
         run: python3 -B -m unittest discover -s models -p 'test_merge*.py' -v
       - name: Exercise adversarial cases and verify surviving faults

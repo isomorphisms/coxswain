@@ -20,6 +20,10 @@ execution remains paused.
 
 The public chat corpus under `corpus/chat-history/` is strictly verbatim. Summaries and reconstructed context live under `corpus/derived-context/` and do not count as transcript evidence.
 
+[Blackball teacher profiles](docs/blackball-teachers.md) tracks every named teacher
+through research and independent source review. New people and changed evidence
+return to the queue automatically on the next pass.
+
 ## Adversarial test authors
 
 [Run local open models through Pauly Shore](adversarial/README.md) to test the
