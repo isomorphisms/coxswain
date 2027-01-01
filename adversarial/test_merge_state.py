@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import baseline
 import merge_state as target
 
 
@@ -59,6 +60,14 @@ class MergeState(unittest.TestCase):
             with patch.object(target, "SOURCE", changed):
                 for action in ("WAIT", "HUMAN"):
                     self.assertEqual(target.evaluate(("DRAFT/wait", action, "1"))[:2], ("DISAGREEMENT", ()))
+
+    def test_generator_with_perfect_labels(self):
+        total, counts = baseline.enumerate_short_inputs()
+        self.assertEqual(total, 110)
+        self.assertEqual(set(counts), set(target.MUTANTS))
+        self.assertEqual(sorted(counts.values()), [9, 9, 18, 18, 45])
+        self.assertAlmostEqual(baseline.expected_faults(total, counts, 1), 0.9)
+        self.assertEqual(baseline.expected_faults(total, counts, total), len(counts))
 
     def test_broken_mutations_are_errors(self):
         with self.assertRaises(RuntimeError):

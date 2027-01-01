@@ -53,6 +53,14 @@ expectations. Replay it later with
 `python3 -B /work/coxswain/adversarial/replay.py /private/run-01/intent/cases.tsv`.
 A changed selector may require rechecking the mutation sites.
 
+To calibrate the difficulty, run
+`python3 -B /work/coxswain/adversarial/baseline.py`. It enumerates all 110
+one- and two-row inputs with correct labels from the independent table.
+Five distinct inputs drawn uniformly without replacement would catch 2.83
+faults on average. Each fault contributes the probability that at least one
+of its witnesses was drawn. This gives a reference for input selection only.
+Models must supply their own labels and can also write longer cases.
+
 For another program, add `--source /private/change.diff` or a source file,
 and optionally `--tests /private/existing-tests`. Pauly asks for complete
 test source. Coxswain saves it as private, unverified `proposal.txt` for
