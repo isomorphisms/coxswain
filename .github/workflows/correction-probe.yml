@@ -1,0 +1,68 @@
+name: Fictional correction probe
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'adversarial/**'
+      - '.github/workflows/correction-probe.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  request:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    outputs:
+      measure: ${{ steps.gate.outputs.measure }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - id: gate
+        run: |
+          if git log -1 --format=%B | grep -Fxq 'Measure-corrections: true'; then
+            echo 'measure=yes' >> "$GITHUB_OUTPUT"
+          fi
+
+  probe:
+    needs: request
+    if: github.event_name == 'workflow_dispatch' || needs.request.outputs.measure == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [Qwen/Qwen3-0.6B, allenai/OLMo-2-0425-1B-Instruct, Qwen/Qwen3-1.7B]
+    env:
+      MODEL: ${{ matrix.model }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - name: Verify exact checkout and offline controls
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          python3 -B -m unittest discover -s adversarial
+      - name: Prepare one pinned local snapshot
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cpu"
+          "$RUNNER_TEMP/cpu/bin/pip" install --index-url https://download.pytorch.org/whl/cpu 'torch==2.7.1+cpu'
+          "$RUNNER_TEMP/cpu/bin/pip" install 'transformers==4.56.2' 'safetensors==0.6.2' 'tokenizers==0.22.1' 'numpy==2.2.6' 'huggingface_hub==0.35.3'
+          "$RUNNER_TEMP/cpu/bin/python" -B adversarial/probe_models.py "$MODEL"
+      - name: Generate fictional cases offline
+        run: |
+          sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" env HF_HOME="$HOME/.cache/huggingface" HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=4 \
+            "$RUNNER_TEMP/cpu/bin/python" -B adversarial/generate_probe.py "$MODEL" "$RUNNER_TEMP/probe"
+      - name: Score complete replies
+        run: python3 -B adversarial/score_probe.py "$RUNNER_TEMP/probe"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: fictional-corrections-${{ strategy.job-index }}-${{ env.HEAD_SHA }}
+          path: ${{ runner.temp }}/probe/
+          if-no-files-found: warn
