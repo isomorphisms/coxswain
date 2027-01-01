@@ -53,7 +53,7 @@ actual output through this consumer, including paginated, empty, failed, and
 managed collections. These are deterministic API fixtures, not live GitHub
 account or supervisor-model acceptance.
 
-`tests/test-owner-records.sh` runs exact Cat Food build-plan bytes through the
+`tests/test-owner-records.grease` runs exact Cat Food build-plan bytes through the
 actual owner collector and deterministic supervisor path. It covers mixed
 CONTINUE/HUMAN work, independent WAIT/HUMAN/DONE decisions, stable replay,
 preserved failed attempts, explicit unsupported/conditional scope, and

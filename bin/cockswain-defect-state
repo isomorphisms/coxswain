@@ -1,34 +1,25 @@
-#!/bin/sh
-set -eu
-
-if [ "$#" -ne 2 ]; then
-    echo 'usage: cockswain-defect-state INCIDENT OWNER_RELEASE.tsv' >&2
-    exit 64
-fi
-incident=$1
-release=$2
-case "$incident" in
-    2026-10-holomorphic-generated-test-proxy)
-        # Published by ai-ci@07f84bd3f368efe393fcef6b740633078b2b22dc.
-        expected_digest=6a6e262f67741632fe4d3c2f5efa37c32be4f5f4600febd328f2f475362a59c5
-        ;;
-    *)
-        echo 'cockswain: unsupported defect registration' >&2
-        exit 65
-        ;;
-esac
-
-snapshot=$(mktemp)
-trap 'rm -f "$snapshot"' EXIT HUP INT TERM
-cat "$release" > "$snapshot"
-digest=$(sha256sum "$snapshot")
-if [ "${digest%% *}" != "$expected_digest" ]; then
+#!/usr/bin/env grease
+# The release records work that remains open. No evidence in this file can
+# establish that a follower has finished.
+set -eu -o pipefail
+assert [len(ARGV) === 2]
+var incident = ARGV[0]
+var release = ARGV[1]
+if (incident !== '2026-10-holomorphic-generated-test-proxy') {
+    echo 'cockswain: unsupported defect registration' >&2
+    exit 65
+}
+# Published by ai-ci@07f84bd3f368efe393fcef6b740633078b2b22dc.
+var expected = '6a6e262f67741632fe4d3c2f5efa37c32be4f5f4600febd328f2f475362a59c5'
+var snapshot = $(mktemp)
+trap --add EXIT { rm -f -- "$snapshot" }
+cat -- "$release" > "$snapshot"
+var digest = $(sha256sum < "$snapshot" | cut -d ' ' -f1)
+if (digest !== expected) {
     echo 'cockswain: defect registration differs from the released owner obligations' >&2
     exit 65
-fi
+}
 
-# The registration describes work and dependencies. There is no independent
-# execution verdict in this release. Each registered row remains unresolved.
 jq -nR --arg incident "$incident" '
     [inputs] | .[1:] | map(split("\t") |
         {id: .[0], owner: .[2], dependency: .[5], next: .[6], limit: .[7]}) as $obligations |

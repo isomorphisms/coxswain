@@ -1,0 +1,47 @@
+#!/usr/bin/env grease
+set -eu -o pipefail
+assert [len(ARGV) === 1]
+var root = $(realpath "$(dirname "$0")/..")
+var incident = '2026-10-holomorphic-generated-test-proxy'
+var release = "$[ARGV[0]]/incidents/$incident/release/obligations.tsv"
+var tmp = $(mktemp -d)
+trap --add EXIT { rm -rf -- "$tmp" }
+
+proc run (input, evidence) {
+    env COCKSWAIN_DEFECT_RELEASE_FILE="$evidence" "$root/bin/cockswain-supervise" "$input"
+}
+jq -n --arg incident "$incident" '{state:{defect_registration:$incident}}' > "$tmp/item.json"
+run "$tmp/item.json" "$release" > "$tmp/decision.json"
+jq -e '
+    .action == "CONTINUE" and
+    (.next_prompt | startswith("a05-aici-eval-enforcement (isomorphisms/ai-ci) ")) and
+    (.evidence_gaps | length == 8) and
+    any(.evidence_gaps[]; startswith("a05-catfood-device-bundle [pending] ")) and
+    any(.evidence_gaps[]; startswith("a05-flexible-pipes-job-adapter [blocked] ")) and
+    any(.evidence_gaps[]; startswith("a05-holomorphic-worker-smoke [ready] "))
+' "$tmp/decision.json" >/dev/null
+
+# Check every identifier in the original release exactly once.
+tail -n +2 "$release" | cut -f1 > "$tmp/expected"
+jq -r '.evidence_gaps[] | split(" ")[0]' "$tmp/decision.json" > "$tmp/actual"
+cmp "$tmp/expected" "$tmp/actual"
+
+proc reject (item, evidence, reason) {
+    try { run "$item" "$evidence" > "$tmp/rejected" 2> "$tmp/diagnostic" }
+    assert [_error.code !== 0]
+    test ! -s "$tmp/rejected"
+    grep -F "$reason" "$tmp/diagnostic" >/dev/null
+}
+
+awk -F '\t' '$1 != "a05-catfood-device-bundle"' "$release" > "$tmp/omitted.tsv"
+awk -F '\t' -v OFS='\t' 'NR > 1 {$6="complete"} {print}' "$release" > "$tmp/complete.tsv"
+for fixture in omitted complete {
+    reject "$tmp/item.json" "$tmp/$fixture.tsv" 'differs from the released owner obligations'
+}
+for alternative in '"another"' '""' null false {
+    jq --argjson other "$alternative" '.state.owner_record_snapshot=$other' "$tmp/item.json" > "$tmp/mixed.json"
+    reject "$tmp/mixed.json" "$release" 'selects both an owner snapshot and a defect registration'
+}
+jq '.state.defect_registration="other"' "$tmp/item.json" > "$tmp/other.json"
+reject "$tmp/other.json" "$release" 'unsupported defect registration'
+echo 'Released ai-ci defect registration and unresolved supervisor obligations PASS'

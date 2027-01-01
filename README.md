@@ -13,7 +13,22 @@ False `DONE` is the highest-severity error. False `HUMAN` is next: uncertainty b
 
 This repository contains the first executable supervisor/evaluation harness. It does not resume the retired Cockswain v1 bookkeeping queue and it does not yet drive the ChatGPT UI.
 
+The [attended continuation trial](docs/continuation-trial.md) exercised two
+same-worker handoffs in isolated local worktrees. The host had to resume the
+workers. The observer reran each failing operation after their edits. Recurring
+execution remains paused.
+
 The public chat corpus under `corpus/chat-history/` is strictly verbatim. Summaries and reconstructed context live under `corpus/derived-context/` and do not count as transcript evidence.
+
+[Blackball teacher profiles](docs/blackball-teachers.md) tracks every named teacher
+through research and independent source review. New people and changed evidence
+return to the queue automatically on the next pass.
+
+## Adversarial test authors
+
+[Run local open models through Pauly Shore](adversarial/README.md) to test the
+merge-state selector against its logic and the original user's directions.
+The harness can also collect private test proposals for other source files.
 
 ## OpenAI developer API mirror
 
@@ -143,6 +158,19 @@ for partial pagination, stale evidence, disappearing failures, or unsupported
 supersession. See [`docs/owner-records.md`](docs/owner-records.md).
 
 ## Candidate models
+
+[Download once and run from the shared model cache](models/merge-models.md).
+The two local chat candidates are GPT-OSS-20B and Qwen3-4B-Instruct-2507.
+Merge Decision 4B is a separate Java conflict worker with its own Qwen3-4B
+base. It stays outside the four-action supervisor matrix.
+
+Start one local server with the cache's `serve` command. The existing
+`bin/cockswain-supervise` client accepts the full model ID as
+`COCKSWAIN_MODEL` at its default loopback endpoint. For GPT-OSS use
+`COCKSWAIN_SEND_REASONING_EFFORT=1`. The [snapshot workflow](.github/workflows/merge-model-downloads.yml)
+checks the real downloads when a PR introducing new pins opens or when
+explicitly dispatched. Its temporary runner disks expire. Normal harness
+checks use small fixtures and never request these weights.
 
 The initial matrix in `models/models.json` is:
 
