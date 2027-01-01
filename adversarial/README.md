@@ -110,3 +110,10 @@ Neither author exercised the requested pair of inputs in the separate
 fictional correction trial. A real user reference alone cannot demonstrate
 intent coverage. These two tests establish sensitivity to controlled changes
 and say nothing about whether either model follows changed instructions.
+
+## Controlled correction experiment
+
+[Compare input selection, conditional predictions and paired reversals](correction-probe.md)
+on fictional development cases. The optional probe has its own workflow,
+data and offline replay. It leaves the original qualification and normal author
+path unchanged.
