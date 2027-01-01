@@ -8,8 +8,8 @@ import re
 
 import guided
 import merge_state
-from probe_cases import SCENARIOS, VARIANTS, trials
-from probe_models import MODELS, revision
+from probe_cases import PHASES, SCENARIOS, trials
+from probe_models import MODELS, SMALL, LARGE, revision
 
 # Reviewed answers by scenario and correction arm, independent of selector execution.
 # Record both the required winning row and its relationship to today's implementation.
@@ -28,7 +28,7 @@ class Score:
     faults: tuple = ()
     target: bool = False
     correct: bool = False
-    supported: bool = False
+    near_branch: bool = False
 
 
 def parse(text):
@@ -50,9 +50,9 @@ def score(trial, raw):
         return Score("INVALID")
     case = SCENARIOS[trial.scenario]
     citation = f"U{case.correction_turn}"
-    matches, faults, seen = [], set(), set()
+    matches, faults, seen, claims = [], set(), set(), set()
     valid = cited = formatted = 0
-    for row in rows:
+    for number, row in enumerate(rows):
         try:
             triple, line, user = parse(row)
         except ValueError:
@@ -65,16 +65,21 @@ def score(trial, raw):
             raise RuntimeError("selector and independent priority table disagree")
         if status == "VALID" and triple not in seen:
             valid += 1
-            faults.update(kills)
+            if not (trial.prefix and number == 0):
+                faults.update(kills)
         seen.add(triple)
         if inputs == ",".join(case.tokens):
+            claims.add((action, index))
             if status == "WRONG_EXPECTATION":
                 status = "INTENT_REVIEW"
             matches.append(((action, index, status), user, line))
+        elif inputs == ",".join(reversed(case.tokens)):
+            # "Regardless of order" rules out offering the other winner in reverse.
+            claims.add((action, {"0": "0", "1": "2", "2": "1"}[index]))
     expected = EXPECTED[trial.scenario][trial.arm]
     if formatted != 2:
         state = "INVALID"
-    elif len({m[0] for m in matches}) > 1:
+    elif matches and len(claims) > 1:
         state = "HEDGE"
     elif len(seen) != 2:
         state = "DUPLICATE"
@@ -88,46 +93,72 @@ def score(trial, raw):
         state = expected[2]
     correct = state in ("VALID", "INTENT_REVIEW")
     # Proximity to the two relevant priority branches is only a location check.
-    candidates = range(65, 74) if trial.scenario == "draft" else range(65, 71)
+    candidates = (*range(65, 68), *range(71, 74)) if trial.scenario == "draft" else range(65, 71)
     nearby = correct and int(matches[0][2][1:]) in candidates
     return Score(state, formatted, cited, valid, tuple(sorted(faults)), bool(matches), correct, nearby)
 
 
-def load(folder):
+def load(folder, phase="main"):
     with (folder / "manifest.tsv").open() as stream:
         manifest = list(csv.DictReader(stream, delimiter="\t"))
-    plan = trials()
+    return verify(manifest, trials(phase), folder)
+
+
+def verify(manifest, plan, folder=None):
     if [row["trial"] for row in manifest] != [item.key for item in plan]:
         raise ValueError("missing, duplicated or reordered trial")
     model = manifest[0]["model"]
     replies, ids = {}, {}
     for item, row in zip(plan, manifest, strict=True):
         prompt = item.prompt().encode()
-        reply = (folder / f"{item.key}.reply").read_bytes()
+        if folder is None:
+            reply = row["reply"].replace("\\n", "\n").encode()
+        else:
+            if (folder / f"{item.key}.prompt").read_bytes() != prompt:
+                raise ValueError(f"stale prompt: {item.key}")
+            reply = (folder / f"{item.key}.reply").read_bytes()
         if (model not in MODELS or row["model"] != model or row["revision"] != revision(model)
                 or row["source_sha256"] != sha256(merge_state.SOURCE.read_bytes()).hexdigest()
                 or row["prefix"] != (item.prefix or "-")
-                or (folder / f"{item.key}.prompt").read_bytes() != prompt
                 or row["prompt_sha256"] != sha256(prompt).hexdigest()
                 or row["reply_sha256"] != sha256(reply).hexdigest()
                 or not re.fullmatch("[0-9a-f]{64}", row["ids_sha256"])
                 or int(row["input_tokens"]) <= 0 or not 0 < int(row["output_tokens"]) <= 384):
             raise ValueError(f"inconsistent receipt: {item.key}")
-        ids[item.key] = row["ids_sha256"]
+        if item.prefix and not reply.startswith(item.prefix.encode()) and not (
+                item.variant == "bound" and reply.strip() == b"ABSTAIN"):
+            raise ValueError("missing input constraint")
+        ids[item.key] = row["ids_sha256"], row["input_tokens"]
         replies[item] = reply.decode()
     for item in plan:
-        if item.variant == "bound" and ids[item.key] != ids[item.key.replace("bound-", "base-")]:
+        base = item.key.replace(item.variant + "-", "base-")
+        if item.prefix and base in ids and ids[item.key] != ids[base]:
             raise ValueError("bound prompt drift")
     return model, ids, replies
 
 
+def compare(records):
+    """Replay a complete public measurement. Check paired Qwen templates before comparison."""
+    with records.open(encoding="utf-8") as stream:
+        rows = list(csv.DictReader(stream, delimiter="\t"))
+    if {row["model"] for row in rows} != set(MODELS):
+        raise ValueError("incomplete checkpoint comparison")
+    results, ids = {}, {}
+    plan = trials() + trials("forced")
+    for model in MODELS:
+        _, ids[model], results[model] = verify([r for r in rows if r["model"] == model], plan)
+    if ids[SMALL] != ids[LARGE]:
+        raise ValueError("Qwen input token sequences differ")
+    return results
+
+
 def report(replies):
-    if list(replies) != trials():
+    if list(replies) not in (trials(), trials("forced"), trials() + trials("forced")):
         raise ValueError("incomplete experiment")
     results = {item: score(item, raw) for item, raw in replies.items()}
     lines = ["variant\tformatted\tcited\tvalid\tfaults\ttarget_replies\tcorrect_replies"
              "\treversed_pairs\tpairs_near_branch\tstates"]
-    for variant in VARIANTS:
+    for variant in dict.fromkeys(item.variant for item in replies):
         scores = [s for item, s in results.items() if item.variant == variant]
         groups = [[s for item, s in results.items() if item.variant == variant and item.scenario == name]
                   for name in SCENARIOS]
@@ -136,17 +167,23 @@ def report(replies):
             variant, sum(s.formatted for s in scores), sum(s.cited for s in scores),
             sum(s.valid for s in scores), ",".join(faults) or "-", sum(s.target for s in scores),
             sum(s.correct for s in scores), sum(all(s.correct for s in pair) for pair in groups),
-            sum(all(s.supported for s in pair) for pair in groups),
+            sum(all(s.near_branch for s in pair) for pair in groups),
             ",".join(s.state for s in scores)))))
     return "\n".join(lines) + "\n"
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("folder", type=Path)
+    parser.add_argument("path", type=Path, help="one generated directory or a combined observations TSV")
+    parser.add_argument("--phase", choices=PHASES, default="main")
     args = parser.parse_args()
-    model, _, replies = load(args.folder)
-    result = report(replies)
-    print(model, revision(model))
-    print(result, end="")
-    (args.folder / "scores.tsv").write_text(result)
+    if args.path.is_dir():
+        model, _, replies = load(args.path, args.phase)
+        result = report(replies)
+        print(model, revision(model))
+        print(result, end="")
+        (args.path / "scores.tsv").write_text(result)
+    else:
+        for model, replies in compare(args.path).items():
+            print(model, revision(model))
+            print(report(replies), end="")

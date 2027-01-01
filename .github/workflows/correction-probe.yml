@@ -2,6 +2,11 @@ name: Fictional correction probe
 
 on:
   workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        options: [main, forced]
+        default: main
   pull_request:
     paths:
       - 'adversarial/**'
@@ -24,19 +29,22 @@ jobs:
       - id: gate
         run: |
           if git log -1 --format=%B | grep -Fxq 'Measure-corrections: true'; then
-            echo 'measure=yes' >> "$GITHUB_OUTPUT"
+            echo 'measure=main' >> "$GITHUB_OUTPUT"
+          elif git log -1 --format=%B | grep -Fxq 'Measure-corrections: forced'; then
+            echo 'measure=forced' >> "$GITHUB_OUTPUT"
           fi
 
   probe:
     needs: request
-    if: github.event_name == 'workflow_dispatch' || needs.request.outputs.measure == 'yes'
+    if: github.event_name == 'workflow_dispatch' || needs.request.outputs.measure != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         model: [Qwen/Qwen3-0.6B, allenai/OLMo-2-0425-1B-Instruct, Qwen/Qwen3-1.7B]
     env:
+      PHASE: ${{ inputs.phase || needs.request.outputs.measure }}
       MODEL: ${{ matrix.model }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
@@ -57,9 +65,9 @@ jobs:
       - name: Generate fictional cases offline
         run: |
           sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" env HF_HOME="$HOME/.cache/huggingface" HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=4 \
-            "$RUNNER_TEMP/cpu/bin/python" -B adversarial/generate_probe.py "$MODEL" "$RUNNER_TEMP/probe"
+            "$RUNNER_TEMP/cpu/bin/python" -B adversarial/generate_probe.py "$MODEL" "$RUNNER_TEMP/probe" --phase "$PHASE"
       - name: Score complete replies
-        run: python3 -B adversarial/score_probe.py "$RUNNER_TEMP/probe"
+        run: python3 -B adversarial/score_probe.py "$RUNNER_TEMP/probe" --phase "$PHASE"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

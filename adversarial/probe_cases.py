@@ -50,7 +50,7 @@ class Trial:
 
     @property
     def prefix(self):
-        if self.variant == "bound":
+        if self.variant in ("bound", "forced"):
             return ",".join(SCENARIOS[self.scenario].tokens) + "|"
         return None
 
@@ -78,5 +78,8 @@ class Trial:
         return packet
 
 
-def trials():
-    return [Trial(v, s, a) for v in VARIANTS for s in SCENARIOS for a in (0, 1)]
+PHASES = {"main": VARIANTS, "forced": ("forced",)}
+
+
+def trials(phase="main"):
+    return [Trial(v, s, a) for v in PHASES[phase] for s in SCENARIOS for a in (0, 1)]

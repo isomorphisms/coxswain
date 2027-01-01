@@ -11,12 +11,15 @@ from unittest.mock import patch
 import generate_probe
 import probe_models
 from probe_cases import Trial, SCENARIOS, PLAN, trials
-from score_probe import score, report, load
+from score_probe import score, report, load, compare
 
 
 class Probe(unittest.TestCase):
     def test_matched_prompts(self):
         self.assertEqual(len(set(trials())), 20)
+        for item in trials("forced"):
+            bound = replace(item, variant="bound")
+            self.assertEqual((item.prompt(), item.prefix), (bound.prompt(), bound.prefix))
         for name, case in SCENARIOS.items():
             for arm in (0, 1):
                 item = Trial("base", name, arm)
@@ -51,12 +54,24 @@ class Probe(unittest.TestCase):
             result = score(item, answer)
             self.assertEqual(result.state, expected)
             self.assertFalse(result.correct)
+        reverse = new.replace("CONFLICT,DRAFT/hold-draft", "DRAFT/hold-draft,CONFLICT")
+        self.assertEqual(score(item, new + reverse).state, "HEDGE")
+        self.assertTrue(score(item, new + reverse.replace("WAIT|2", "WAIT|1")).correct)
         result = score(item, new + other)
-        self.assertTrue(result.correct and result.supported)
+        self.assertTrue(result.correct and result.near_branch)
         self.assertEqual(result.state, "INTENT_REVIEW")
         self.assertEqual((result.valid, result.faults), (1, ("mixed-ready",)))
-        self.assertFalse(score(item, new.replace("L71", "L1") + other).supported)
+        self.assertFalse(score(item, new.replace("L71", "L1") + other).near_branch)
         self.assertEqual(score(replace(item, arm=0), old + other).state, "VALID")
+
+    def test_bound_inputs_cannot_earn_fault_discovery(self):
+        item = Trial("base", "draft", 0)
+        answer = ("CONFLICT,DRAFT/hold-draft|CONTINUE|1|L65|U2|wrong row\n"
+                  "CONFLICT,CONFLICT|WAIT|2|L25|U3|wrong action\n")
+        self.assertIn("last-next-action", score(item, answer).faults)
+        bound = score(replace(item, variant="bound"), answer)
+        self.assertTrue(bound.correct)
+        self.assertEqual(bound.faults, ())
 
     def test_both_arms_required(self):
         responses = {item: "ABSTAIN" for item in trials()}
@@ -68,6 +83,27 @@ class Probe(unittest.TestCase):
         responses.pop(item)
         with self.assertRaises(ValueError):
             report(responses)
+
+    def test_matched_token_ids_and_complete_checkpoints(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        observations = root / "rows.tsv"
+        rows = []
+        for i, model in enumerate(probe_models.MODELS):
+            for phase in ("main", "forced"):
+                replies = [(item.prefix or "ABSTAIN", "a"*64, 100, 2) for item in trials(phase)]
+                folder = root / str(i) / phase
+                with patch.object(generate_probe, "generate", return_value=replies), redirect_stdout(StringIO()):
+                    generate_probe.collect(model, folder, phase)
+                header, *records = (folder / "manifest.tsv").read_text().splitlines()
+                rows.extend(record + "\t" + reply[0] for record, reply in zip(records, replies, strict=True))
+        data = header + "\treply\n" + "\n".join(rows) + "\n"
+        observations.write_text(data)
+        self.assertEqual(set(compare(observations)), set(probe_models.MODELS))
+        for bad in (data.replace("a"*64, "b"*64, 1), data.replace(rows[2], rows[3]),
+                    data.replace(probe_models.revision(probe_models.LARGE), "e"*40)):
+            observations.write_text(bad)
+            with self.assertRaises(ValueError):
+                compare(observations)
 
     def test_frozen_receipts(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "fiction"

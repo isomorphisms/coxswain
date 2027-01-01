@@ -7,7 +7,7 @@ import guided
 from merge_state import _ROWS
 
 
-def _constraint(tokenizer, length, eos, prefixes):
+def _constraint(tokenizer, length, eos, prefixes, force=False):
     grammar = guided.constraint(tokenizer, length, eos, 3)
 
     def encode(text):
@@ -34,6 +34,8 @@ def _constraint(tokenizer, length, eos, prefixes):
         offset = len(ids) - length
         if target is None or offset >= len(target):
             return choices
+        if force:
+            return [target[offset]]
         generated = list(map(int, ids[length:]))
         permitted = {path[offset] for path in (target, abstain)
                      if offset < len(path) and path[:offset] == generated}
@@ -44,7 +46,7 @@ def _constraint(tokenizer, length, eos, prefixes):
     return allowed
 
 
-def generate(model_id, prompts, prefixes):
+def generate(model_id, prompts, prefixes, *, force=False):
     """Yield reply, SHA-256 of unpadded space-delimited decimal IDs, input and output lengths."""
     from probe_models import snapshot
 
@@ -78,7 +80,7 @@ def generate(model_id, prompts, prefixes):
         length = inputs["input_ids"].shape[1]
         if length + cpu_receiver.LIMIT > model.config.max_position_embeddings:
             raise ValueError("prompt and output budget exceed context")
-        allowed = _constraint(tokenizer, length, eos[0], prefixes[start:start + 4])
+        allowed = _constraint(tokenizer, length, eos[0], prefixes[start:start + 4], force)
         with torch.inference_mode():
             output = model.generate(
                 **inputs, do_sample=False, num_beams=1, max_new_tokens=cpu_receiver.LIMIT,
