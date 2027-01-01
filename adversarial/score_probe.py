@@ -141,6 +141,10 @@ def compare(records):
     """Replay a complete public measurement. Check paired Qwen templates before comparison."""
     with records.open(encoding="utf-8") as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
+    return checked_rows(rows)
+
+
+def checked_rows(rows):
     if {row["model"] for row in rows} != set(MODELS):
         raise ValueError("incomplete checkpoint comparison")
     results, ids = {}, {}
@@ -150,6 +154,34 @@ def compare(records):
     if ids[SMALL] != ids[LARGE]:
         raise ValueError("Qwen input token sequences differ")
     return results
+
+
+def consolidate(folders, destination):
+    """Retain every fictional response, with the model jobs in a fixed order."""
+    by_job = {}
+    for folder in folders:
+        with (folder / "manifest.tsv").open() as stream:
+            rows = list(csv.DictReader(stream, delimiter="\t"))
+        if not rows:
+            raise ValueError("empty job")
+        phase = "forced" if rows[0]["trial"].startswith("forced-") else "main"
+        model, _, replies = verify(rows, trials(phase), folder)
+        if (model, phase) in by_job:
+            raise ValueError("duplicate job")
+        for row, reply in zip(rows, replies.values(), strict=True):
+            if "\\" in reply or "\t" in reply or "\r" in reply:
+                raise ValueError("unexpected character outside guided grammar")
+            row["reply"] = reply.replace("\n", "\\n")
+        by_job[model, phase] = rows
+    complete = [(model, phase) for model in MODELS for phase in PHASES]
+    if set(by_job) != set(complete):
+        raise ValueError("missing job")
+    rows = [row for key in complete for row in by_job[key]]
+    checked_rows(rows)
+    with destination.open("x", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]), delimiter="\t", lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def report(replies):
@@ -176,7 +208,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path, help="one generated directory or a combined observations TSV")
     parser.add_argument("--phase", choices=PHASES, default="main")
+    parser.add_argument("--combine", type=Path, nargs="+", metavar="DIR",
+                        help="check all main and forced artifacts and write a fresh combined TSV")
     args = parser.parse_args()
+    if args.combine:
+        consolidate(args.combine, args.path)
     if args.path.is_dir():
         model, _, replies = load(args.path, args.phase)
         result = report(replies)

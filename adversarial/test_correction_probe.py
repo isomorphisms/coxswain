@@ -11,7 +11,7 @@ from unittest.mock import patch
 import generate_probe
 import probe_models
 from probe_cases import Trial, SCENARIOS, PLAN, trials
-from score_probe import score, report, load, compare
+from score_probe import score, report, load, compare, consolidate
 
 
 class Probe(unittest.TestCase):
@@ -87,17 +87,22 @@ class Probe(unittest.TestCase):
     def test_matched_token_ids_and_complete_checkpoints(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         observations = root / "rows.tsv"
-        rows = []
+        folders = []
         for i, model in enumerate(probe_models.MODELS):
             for phase in ("main", "forced"):
-                replies = [(item.prefix or "ABSTAIN", "a"*64, 100, 2) for item in trials(phase)]
+                replies = [((item.prefix + "HUMAN|1|L1|U2|wrong row\n" if item.prefix else "ABSTAIN"),
+                            "a"*64, 100, 2) for item in trials(phase)]
                 folder = root / str(i) / phase
                 with patch.object(generate_probe, "generate", return_value=replies), redirect_stdout(StringIO()):
                     generate_probe.collect(model, folder, phase)
-                header, *records = (folder / "manifest.tsv").read_text().splitlines()
-                rows.extend(record + "\t" + reply[0] for record, reply in zip(records, replies, strict=True))
-        data = header + "\treply\n" + "\n".join(rows) + "\n"
-        observations.write_text(data)
+                folders.append(folder)
+        for subset in (folders[:-1], folders + folders[:1]):
+            with self.assertRaises(ValueError):
+                consolidate(subset, observations)
+            self.assertFalse(observations.exists())
+        consolidate(reversed(folders), observations)
+        data = observations.read_text()
+        rows = data.splitlines()
         self.assertEqual(set(compare(observations)), set(probe_models.MODELS))
         for bad in (data.replace("a"*64, "b"*64, 1), data.replace(rows[2], rows[3]),
                     data.replace(probe_models.revision(probe_models.LARGE), "e"*40)):
