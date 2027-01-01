@@ -12,6 +12,14 @@ class AuthorTests(unittest.TestCase):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
         self.task = Mock(limit=5)
 
+    def test_replay_open_model_witnesses(self):
+        cases = Path(__file__).with_name("model-witnesses.tsv")
+        self.assertEqual(replay.replay(cases), (2, ("last-next-action", "mixed-ready")))
+        # Catch a silent swap of the two authors' attributions.
+        for row, fault in zip(cases.read_text().splitlines(), ("last-next-action", "mixed-ready"), strict=True):
+            status, caught, _ = run.merge_state.evaluate(run.merge_state.parse(row))
+            self.assertEqual((status, caught), ("VALID", (fault,)))
+
     def test_earns_credit_only_for_verified_rows(self):
         batch = run.Results(self.folder, self.task, "logic", False)
         good = "CONFLICT,CI_PENDING|CONTINUE|1|L63|-|next action may come from last row"
